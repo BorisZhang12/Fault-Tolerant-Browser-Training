@@ -38,3 +38,16 @@ export function decode(buf: ArrayBuffer, wantValues: number): Frame {
     values,
   };
 }
+
+/** Lease IDs travel as hex in JSON messages and as 16 raw bytes in frames. */
+export function leaseIdToBytes(hex: string): Uint8Array {
+  if (!/^[0-9a-fA-F]{32}$/.test(hex)) throw new Error(`lease ID ${hex} is not 32 hex characters`);
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) out[i] = Number.parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+  return out;
+}
+
+/** The hex form of a frame's lease ID, as the coordinator logs it. */
+export function leaseIdToHex(bytes: Uint8Array): string {
+  return Array.from(bytes.subarray(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+}

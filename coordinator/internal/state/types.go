@@ -1,6 +1,12 @@
 package state
 
-import "time"
+import (
+	"time"
+
+	"github.com/BorisZhang12/fault-tolerant-browser-training/coordinator/internal/model"
+	"github.com/BorisZhang12/fault-tolerant-browser-training/coordinator/internal/protocol"
+	"github.com/BorisZhang12/fault-tolerant-browser-training/coordinator/internal/runlog"
+)
 
 type Worker struct {
 	ID       string
@@ -9,6 +15,10 @@ type Worker struct {
 	LastBeat time.Time
 	Lease    *Lease      // nil when idle
 	Out      chan []byte // outbound frames, drained by the connection's writer goroutine
+
+	// Reported in each heartbeat; the dashboard shows a leak as a rising line.
+	NumTensors int
+	Busy       bool
 }
 
 type Lease struct {
@@ -21,6 +31,7 @@ type Lease struct {
 
 type Round struct {
 	Version  int
+	Opened   time.Time
 	Deadline time.Time
 	Assigned map[int]*Lease // by shard
 	Returned map[int]Update // by shard; each shard counts at most once per version
@@ -37,14 +48,26 @@ type Update struct {
 
 // Coordinator is owned by the state loop goroutine.
 type Coordinator struct {
-	Version int
-	Weights []float32
-	Workers map[string]*Worker
-	Leases  map[string]*Lease // by lease ID
-	Pending []int             // shard IDs waiting for a worker
-	Round   *Round
-	LateBuf []Update // late updates for the next aggregation
-	Cfg     Config
+	Version  int
+	RoundNum int
+	Epoch    int
+	Weights  []float32
+	Workers  map[string]*Worker
+	Leases   map[string]*Lease // by lease ID
+	Pending  []int             // shard IDs waiting for a worker
+	Round    *Round
+	Done     map[int]bool // shards returned this epoch
+	LateBuf  []Update     // late updates for the next aggregation
+	Cfg      Config
+
+	// Latest measurement on the held-out test set, for the dashboard.
+	Accuracy float64
+	Loss     float64
+
+	evaluate   func(weights []float32) (model.EvalResult, error)
+	logger     *runlog.Logger
+	now        Clock
+	newLeaseID func() (protocol.LeaseID, error)
 }
 
 // Events sent by connection goroutines to the state loop.
@@ -54,6 +77,10 @@ type (
 		WorkerID   string
 		NumTensors int
 		Busy       bool
+	}
+	EvGetWeights struct {
+		WorkerID string
+		Version  int
 	}
 	EvUpdate       struct{ U Update }
 	EvDisconnected struct{ WorkerID string }

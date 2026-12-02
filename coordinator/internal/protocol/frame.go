@@ -28,7 +28,7 @@ const HeaderSize = 1 + 4 + 16 + 4
 type Frame struct {
 	Kind        FrameKind
 	Version     uint32
-	LeaseID     [16]byte
+	LeaseID     LeaseID
 	SampleCount uint32
 	Values      []float32
 }

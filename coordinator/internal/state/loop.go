@@ -111,6 +111,8 @@ func (c *Coordinator) Handle(ev any) {
 		c.heartbeat(e)
 	case EvGetWeights:
 		c.sendWeights(e.WorkerID)
+	case EvSnapshot:
+		c.snapshot(e.Reply)
 	case EvUpdate:
 		c.update(e.U)
 	case EvDisconnected:
@@ -242,9 +244,12 @@ func (c *Coordinator) tick(now time.Time) {
 	c.closeRoundIfReady()
 }
 
-// assignPending hands one shard to every idle worker. Workers are taken in ID
-// order rather than map order, so a run with the same seed and the same events
-// assigns the same shards to the same workers and can be replayed.
+// assignPending hands a shard to every idle worker that has not already had one
+// this round. Rounds are synchronous: one shard per worker per round, so the
+// number of deltas a round averages is the number of workers, and a fast tab
+// waits for the round to close rather than running ahead of the model. Workers
+// are taken in ID order rather than map order, so a run with the same seed and
+// the same events assigns the same shards and can be replayed.
 func (c *Coordinator) assignPending() {
 	ids := make([]string, 0, len(c.Workers))
 	for id := range c.Workers {
@@ -256,7 +261,7 @@ func (c *Coordinator) assignPending() {
 			return
 		}
 		w := c.Workers[id]
-		if w.Lease != nil {
+		if w.Lease != nil || c.Round.Served[w.ID] {
 			continue
 		}
 		shard := c.Pending[0]
@@ -275,6 +280,7 @@ func (c *Coordinator) assignPending() {
 		}
 		c.Leases[lease.ID] = lease
 		c.Round.Assigned[shard] = lease
+		c.Round.Served[w.ID] = true
 		w.Lease = lease
 		c.send(w, protocol.Assign{
 			Type:        protocol.TypeAssign,
@@ -426,6 +432,7 @@ func (c *Coordinator) openRound() {
 		Deadline: now.Add(c.Cfg.RoundDeadline),
 		Assigned: map[int]*Lease{},
 		Returned: map[int]Update{},
+		Served:   map[string]bool{},
 	}
 }
 
@@ -485,5 +492,41 @@ func (c *Coordinator) round(m runlog.RoundMetrics) {
 	}
 	if err := c.logger.Round(m); err != nil {
 		log.Printf("state: cannot log round: %v", err)
+	}
+}
+
+// snapshot answers EvSnapshot with a copy of the loop's state. The reply is
+// non-blocking: a caller that has given up waiting must not wedge the loop.
+func (c *Coordinator) snapshot(reply chan Snapshot) {
+	s := Snapshot{
+		Version: c.Version, Round: c.RoundNum, Epoch: c.Epoch,
+		Accuracy: c.Accuracy, Loss: c.Loss,
+		NumShards: c.Cfg.NumShards, DoneShards: len(c.Done),
+		Pending: len(c.Pending), LateBuffer: len(c.LateBuf), OpenLeases: len(c.Leases),
+		Workers: make([]WorkerStatus, 0, len(c.Workers)),
+	}
+	if c.Round != nil {
+		s.Assigned, s.Returned = len(c.Round.Assigned), len(c.Round.Returned)
+	}
+	ids := make([]string, 0, len(c.Workers))
+	for id := range c.Workers {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		w := c.Workers[id]
+		status := WorkerStatus{
+			ID: w.ID, Label: w.Label, Backend: w.Backend,
+			State: "idle", NumTensors: w.NumTensors,
+		}
+		if w.Lease != nil {
+			shard := w.Lease.Shard
+			status.State, status.Shard = "training", &shard
+		}
+		s.Workers = append(s.Workers, status)
+	}
+	select {
+	case reply <- s:
+	default:
 	}
 }

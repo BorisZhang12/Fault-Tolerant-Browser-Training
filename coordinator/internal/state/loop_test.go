@@ -101,6 +101,66 @@ func (f *fixture) report(w *Worker, a protocol.Assign, samples int, value float3
 	}})
 }
 
+// reportAt is report with an explicit base version, for the case where a worker
+// trained from a newer model than its lease named.
+func (f *fixture) reportAt(w *Worker, a protocol.Assign, samples int, value float32, baseVersion int) {
+	f.t.Helper()
+	delta := make([]float32, model.NumParams)
+	for i := range delta {
+		delta[i] = value
+	}
+	f.c.Handle(EvUpdate{U: Update{
+		LeaseID: a.LeaseID, WorkerID: w.ID, Shard: a.Shard,
+		BaseVersion: baseVersion, Samples: samples, Delta: delta,
+	}})
+}
+
+// A worker whose get_weights crossed a round close trains from a newer version
+// than its lease names, so its delta is fresher than the lease suggests.
+func TestReportedVersionDecidesStaleness(t *testing.T) {
+	cfg := testConfig(4)
+	cfg.Quorum = 0.25
+	f := newFixture(t, cfg)
+	a, b, c, slow := f.join("a"), f.join("b"), f.join("c"), f.join("z-slow")
+	aFirst, _, _, aSlow := f.assignment(a), f.assignment(b), f.assignment(c), f.assignment(slow)
+
+	f.report(a, aFirst, 600, 1)
+	f.advance(cfg.RoundDeadline + time.Second)
+	f.c.Handle(EvTick{Now: f.now})
+	if f.c.Version != 1 {
+		t.Fatalf("got version %d, want 1", f.c.Version)
+	}
+
+	// Its lease says version 0, but it trained from version 1.
+	f.reportAt(slow, aSlow, 600, 4, 1)
+	before := f.c.Weights[0]
+	f.report(a, f.assignment(a), 600, 0)
+	f.advance(cfg.RoundDeadline + time.Second)
+	f.c.Handle(EvTick{Now: f.now})
+
+	// Both updates are at staleness 0, so the average is (0 + 4) / 2 = 2,
+	// rather than the 4/3 a lease-based staleness of 1 would have given.
+	if got := f.c.Weights[0] - before; math.Abs(float64(got)-2) > 1e-6 {
+		t.Errorf("got a change of %v, want 2", got)
+	}
+}
+
+// A version the coordinator has never issued is not evidence of anything, so
+// the lease decides.
+func TestImpossibleReportedVersionFallsBackToTheLease(t *testing.T) {
+	f := newFixture(t, testConfig(2))
+	w1, w2 := f.join("w1"), f.join("w2")
+	a1, a2 := f.assignment(w1), f.assignment(w2)
+	f.reportAt(w1, a1, 600, 1, 99) // claims a version from the future
+	f.report(w2, a2, 600, 1)
+	if f.c.Version != 1 {
+		t.Fatalf("got version %d, want 1", f.c.Version)
+	}
+	if got := f.c.Weights[0]; math.Abs(float64(got)-1) > 1e-6 {
+		t.Errorf("got weight %v, want 1: both updates should count at staleness 0", got)
+	}
+}
+
 func TestNewValidatesOptions(t *testing.T) {
 	ok := func([]float32) (model.EvalResult, error) { return model.EvalResult{}, nil }
 	if _, err := New(Options{Cfg: testConfig(0), Weights: make([]float32, model.NumParams), Evaluate: ok}); err == nil {

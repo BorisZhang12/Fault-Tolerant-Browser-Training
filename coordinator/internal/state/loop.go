@@ -204,9 +204,17 @@ func (c *Coordinator) update(u Update) {
 		})
 		return
 	}
-	// Trust the lease, not the worker, for which shard this is.
+	// Trust the lease, not the worker, for which shard this is: one worker's
+	// result can then never be credited to another's shard.
 	u.Shard = lease.Shard
-	u.BaseVersion = lease.BaseVersion
+	// The version is the worker's to report. get_weights is answered with
+	// whatever version the coordinator holds, so a worker whose request crossed
+	// a round close trains from a newer version than its lease names, and its
+	// delta is less stale than the lease would suggest. A version the
+	// coordinator never issued falls back to the lease.
+	if u.BaseVersion < lease.BaseVersion || u.BaseVersion > c.Version {
+		u.BaseVersion = lease.BaseVersion
+	}
 	delete(c.Leases, lease.ID)
 	if w, ok := c.Workers[lease.WorkerID]; ok && w.Lease != nil && w.Lease.ID == lease.ID {
 		w.Lease = nil

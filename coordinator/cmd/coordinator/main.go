@@ -3,25 +3,35 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"log"
 	"net/http"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BorisZhang12/fault-tolerant-browser-training/coordinator/internal/data"
 	"github.com/BorisZhang12/fault-tolerant-browser-training/coordinator/internal/model"
+	"github.com/BorisZhang12/fault-tolerant-browser-training/coordinator/internal/runlog"
 	"github.com/BorisZhang12/fault-tolerant-browser-training/coordinator/internal/state"
+	"github.com/BorisZhang12/fault-tolerant-browser-training/coordinator/internal/transport"
 )
+
+// eventQueue buffers events from connection goroutines. It only has to absorb
+// the bursts between two turns of the state loop, which never blocks on I/O.
+const eventQueue = 256
 
 func main() {
 	cfg := state.DefaultConfig()
 	addr := flag.String("addr", ":8080", "listen address")
 	workerDir := flag.String("worker-dir", "worker/dist", "built worker page to serve")
 	dataDir := flag.String("data-dir", "data/mnist", "directory holding the MNIST IDX files")
-	runID := flag.String("run-id", "dev", "run ID; logs go to runs/<run-id>/")
+	runsDir := flag.String("runs-dir", "runs", "directory for run logs")
+	runID := flag.String("run-id", "dev", "run ID; logs go to <runs-dir>/<run-id>/")
 	cfg.RegisterFlags(flag.CommandLine)
 	flag.Parse()
 
@@ -29,13 +39,53 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("run %s: %d parameters, strategy %s, %d shards of %d images, %d test images",
-		*runID, model.NumParams, cfg.Strategy, len(mnist.Shards), mnist.Shards[0].Len(), mnist.Test.Len())
+	evaluator, err := model.NewEvaluator(mnist.Test.Images, mnist.Test.Labels)
+	if err != nil {
+		log.Fatal(err)
+	}
+	logger, err := runlog.Create(*runsDir, *runID)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer logger.Close()
 
+	coordinator, err := state.New(state.Options{
+		Cfg:      cfg,
+		Weights:  model.InitWeights(cfg.Seed),
+		Evaluate: evaluator.Evaluate,
+		Log:      logger,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	log.Printf("run %s: %d parameters, strategy %s, %d shards of %d images, %d test images, logs in %s",
+		*runID, model.NumParams, cfg.Strategy, len(mnist.Shards), mnist.Shards[0].Len(),
+		mnist.Test.Len(), logger.Dir())
+	if err := logger.Event(runlog.Event{
+		Kind: runlog.KindRunStarted, Version: runlog.Int(0),
+	}); err != nil {
+		log.Printf("cannot log the run start: %v", err)
+	}
+
+	// Signals end the run, so a harness can stop a coordinator and keep its logs.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// One goroutine owns all training state; everything else only sends events.
+	events := make(chan any, eventQueue)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		coordinator.Run(ctx, events)
+	}()
+
+	server := transport.NewServer(events, cfg)
 	mux := http.NewServeMux()
-	// TODO(milestone 3): GET /dashboard, WS /ws/worker, WS /ws/dashboard, and the
-	// state loop goroutine that owns every version, lease and round.
-	// TODO(milestone 4): heartbeat timeouts, lease expiry and the staleness rules.
+	// TODO(milestone 7): GET /dashboard and WS /ws/dashboard, fed by the same
+	// snapshots /status returns.
+	mux.Handle("/ws/worker", server.WorkerHandler())
+	mux.Handle("/status", server.StatusHandler())
 	mux.Handle("/shards/", shardHandler(mnist))
 	mux.Handle("/", http.FileServer(http.Dir(*workerDir)))
 
@@ -44,8 +94,22 @@ func main() {
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	log.Printf("listening on %s", *addr)
-	log.Fatal(srv.ListenAndServe())
+	go func() {
+		log.Printf("listening on %s", *addr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("http server stopped: %v", err)
+			stop()
+		}
+	}()
+
+	<-ctx.Done()
+	log.Printf("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("shutdown: %v", err)
+	}
+	<-loopDone
 }
 
 // shardHandler serves GET /shards/{id} for a training shard, and GET

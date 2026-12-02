@@ -108,11 +108,30 @@ function newClient(overrides: { slowMs?: number; backoffMs?: number[] } = {}): H
   return { client, sockets, statuses, model, socket: () => sockets[sockets.length - 1] };
 }
 
-/** Lets queued promises settle, since assignments are handled asynchronously. */
-const settle = async (turns = 12) => {
-  for (let i = 0; i < turns; i++) await Promise.resolve();
-  await new Promise((r) => setTimeout(r, 0));
-};
+/**
+ * Polls until cond holds. Training an assignment takes real time, so tests have
+ * to wait for the client to reach a state rather than for a number of microtask
+ * turns: a fixed number of turns passes on a fast machine and fails on a slow
+ * one. Only for tests on real timers.
+ */
+async function waitUntil(what: string, cond: () => boolean, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+/** Waits for the client to have sent `count` result frames. */
+const framesSent = (h: Harness, count: number) =>
+  waitUntil(`${count} result frame(s)`, () => h.socket().frames().length >= count);
+
+/** Waits for the client to have thrown away `count` assignments. */
+const workDiscarded = (h: Harness, count: number) =>
+  waitUntil(`${count} discarded assignment(s)`, () => h.client.getStatus().discarded >= count);
+
+/** Waits for a JSON message of the given type to have been sent `count` times. */
+const sentCount = (h: Harness, type: string) => h.socket().json().filter((m) => m.type === type).length;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -139,7 +158,7 @@ describe("handshake", () => {
     h.socket().deliver({ type: "welcome", workerId: "w-1", heartbeatMs: 1000, config: { batchSize: 16, learningRate: 0.5 } });
     h.socket().deliver({ type: "assign", leaseId: LEASE, shard: 0, baseVersion: 0 });
     h.socket().deliverWeights(0);
-    await settle(40);
+    await framesSent(h, 1);
 
     // 64 images at batch 16 is 4 steps, which the result's sample count covers.
     const frame = decode(h.socket().frames()[0], NUM_PARAMS);
@@ -168,7 +187,7 @@ describe("assignments", () => {
     h.socket().accept();
     h.socket().deliver({ type: "welcome", workerId: "w-1", heartbeatMs: 10_000 });
     h.socket().deliver({ type: "assign", leaseId: LEASE, shard: 5, baseVersion: version });
-    await settle();
+    await waitUntil("the client to ask for weights", () => sentCount(h, "get_weights") >= 1);
     return h;
   }
 
@@ -178,7 +197,7 @@ describe("assignments", () => {
     expect(h.socket().json().some((m) => m.type === "get_weights")).toBe(true);
 
     h.socket().deliverWeights(0, 0.25);
-    await settle(40);
+    await framesSent(h, 1);
 
     const frames = h.socket().frames();
     expect(frames.length).toBe(1);
@@ -204,14 +223,12 @@ describe("assignments", () => {
     const h = newClient();
     await assigned(h);
     h.socket().deliverWeights(0);
-    await settle(40);
-    const requestsBefore = h.socket().json().filter((m) => m.type === "get_weights").length;
+    await framesSent(h, 1);
+    const requestsBefore = sentCount(h, "get_weights");
 
     h.socket().deliver({ type: "assign", leaseId: LEASE, shard: 6, baseVersion: 0 });
-    await settle(40);
-    const requestsAfter = h.socket().json().filter((m) => m.type === "get_weights").length;
-    expect(requestsAfter).toBe(requestsBefore);
-    expect(h.socket().frames().length).toBe(2);
+    await framesSent(h, 2);
+    expect(sentCount(h, "get_weights")).toBe(requestsBefore);
     h.client.stop();
   });
 
@@ -219,11 +236,10 @@ describe("assignments", () => {
     const h = newClient();
     await assigned(h);
     h.socket().deliverWeights(0);
-    await settle(40);
+    await framesSent(h, 1);
 
     h.socket().deliver({ type: "assign", leaseId: LEASE, shard: 6, baseVersion: 1 });
-    await settle();
-    expect(h.socket().json().filter((m) => m.type === "get_weights").length).toBe(2);
+    await waitUntil("a second weights request", () => sentCount(h, "get_weights") === 2);
     h.client.stop();
   });
 
@@ -233,7 +249,7 @@ describe("assignments", () => {
     const h = newClient();
     await assigned(h, 3);
     h.socket().deliverWeights(4);
-    await settle(40);
+    await framesSent(h, 1);
     expect(decode(h.socket().frames()[0], NUM_PARAMS).version).toBe(4);
     h.client.stop();
   });
@@ -243,7 +259,7 @@ describe("assignments", () => {
     await assigned(h);
     h.socket().deliver({ type: "revoke", leaseId: LEASE });
     h.socket().deliverWeights(0);
-    await settle(40);
+    await workDiscarded(h, 1);
     expect(h.socket().frames().length).toBe(0);
     expect(h.client.getStatus().state).toBe("waiting");
     h.client.stop();
@@ -253,8 +269,9 @@ describe("assignments", () => {
     const h = newClient();
     await assigned(h);
     h.socket().deliverWeights(0);
-    await settle(4);
-    expect(h.statuses.some((s) => s.state === "training" && s.shard === 5)).toBe(true);
+    await waitUntil("a training status for shard 5", () =>
+      h.statuses.some((s) => s.state === "training" && s.shard === 5),
+    );
     h.client.stop();
   });
 
@@ -265,8 +282,8 @@ describe("assignments", () => {
     h.socket().deliver({ type: "welcome", workerId: "w-1", heartbeatMs: 10_000 });
     h.socket().deliver({ type: "assign", leaseId: "not-hex", shard: 5, baseVersion: 0 });
     h.socket().deliverWeights(0);
-    await settle(40);
     // The bad lease ID fails at encode time; the client stays up and says why.
+    await waitUntil("the encode failure to be reported", () => h.client.getStatus().lastError !== undefined);
     expect(h.client.getStatus().lastError).toMatch(/hex/);
     expect(h.client.getStatus().state).toBe("waiting");
     h.client.stop();
@@ -276,8 +293,7 @@ describe("assignments", () => {
     const h = newClient({ slowMs: 30 });
     await assigned(h);
     h.socket().deliverWeights(0);
-    await settle(60);
-    await new Promise((r) => setTimeout(r, 150));
+    await waitUntil("the shard to finish", () => h.client.getStatus().lastShardMs !== undefined);
     const status = h.client.getStatus();
     expect(status.lastShardMs ?? 0).toBeGreaterThanOrEqual(60); // 2 steps, 30 ms each
     h.client.stop();
@@ -349,11 +365,11 @@ describe("reconnection", () => {
     h.socket().accept();
     h.socket().deliver({ type: "welcome", workerId: "w-1", heartbeatMs: 10_000 });
     h.socket().deliver({ type: "assign", leaseId: LEASE, shard: 5, baseVersion: 0 });
-    await settle();
+    await waitUntil("the client to ask for weights", () => sentCount(h, "get_weights") >= 1);
     const dead = h.socket();
     dead.deliverWeights(0);
     dead.drop();
-    await settle(40);
+    await workDiscarded(h, 1);
     expect(dead.frames().length).toBe(0);
     h.client.stop();
   });
@@ -364,10 +380,11 @@ describe("reconnection", () => {
     h.socket().accept();
     h.socket().deliver({ type: "welcome", workerId: "w-1", heartbeatMs: 10_000 });
     h.socket().deliver({ type: "assign", leaseId: LEASE, shard: 5, baseVersion: 0 });
-    await settle();
+    await waitUntil("the client to ask for weights", () => sentCount(h, "get_weights") >= 1);
     h.socket().drop();
-    await settle(40);
-    expect(h.client.getStatus().lastError).toMatch(/connection closed/);
+    await waitUntil("the failure to be reported", () =>
+      (h.client.getStatus().lastError ?? "").includes("connection closed"),
+    );
     h.client.stop();
   });
 });

@@ -61,6 +61,11 @@ export interface ClientStatus {
   version?: number;
   /** Shards this tab has completed since it started. */
   completed: number;
+  /**
+   * Shards this tab trained but threw away, because its connection died or the
+   * lease was revoked. Wasted work is what experiment E4 measures.
+   */
+  discarded: number;
   /** Milliseconds the last shard took, including any slow-mode delay. */
   lastShardMs?: number;
   lastError?: string;
@@ -95,7 +100,7 @@ export class CoordinatorClient {
   private pendingWeightsFailed: ((err: Error) => void) | null = null;
   private busy = false;
   private cancelledLeases = new Set<string>();
-  private status: ClientStatus = { state: "offline", completed: 0 };
+  private status: ClientStatus = { state: "offline", completed: 0, discarded: 0 };
 
   constructor(private readonly opts: ClientOptions) {}
 
@@ -246,7 +251,10 @@ export class CoordinatorClient {
     try {
       const shard = await this.opts.shards.get(assign.shard);
       const base = await this.weightsFor(assign.baseVersion);
-      if (this.socket !== socket) return; // reconnected mid-fetch
+      if (this.socket !== socket) {
+        this.update({ shard: undefined, discarded: this.status.discarded + 1 });
+        return; // reconnected while fetching the shard or the weights
+      }
 
       setFlatWeights(this.opts.model, base.values);
       this.update({ state: "training", shard: assign.shard, version: base.version });
@@ -256,9 +264,13 @@ export class CoordinatorClient {
       });
       const local = await getFlatWeights(this.opts.model);
 
-      if (this.socket !== socket) return; // the lease died with the connection
+      if (this.socket !== socket) {
+        // The lease died with the connection; this shard's work is wasted.
+        this.update({ shard: undefined, discarded: this.status.discarded + 1 });
+        return;
+      }
       if (this.cancelledLeases.delete(assign.leaseId)) {
-        this.update({ state: "waiting", shard: undefined });
+        this.update({ state: "waiting", shard: undefined, discarded: this.status.discarded + 1 });
         return;
       }
       this.sendResult(assign.leaseId, base.version, result.samples, delta(local, base.values));

@@ -33,8 +33,9 @@ type Round struct {
 	Version  int
 	Opened   time.Time
 	Deadline time.Time
-	Assigned map[int]*Lease // by shard
-	Returned map[int]Update // by shard; each shard counts at most once per version
+	Assigned map[int]*Lease  // by shard
+	Returned map[int]Update  // by shard; each shard counts at most once per version
+	Served   map[string]bool // workers that already had a shard this round
 }
 
 type Update struct {
@@ -82,7 +83,42 @@ type (
 		WorkerID string
 		Version  int
 	}
+	// EvSnapshot asks the loop for a copy of its state. HTTP handlers and the
+	// dashboard cannot read the coordinator directly, so they ask for this.
+	EvSnapshot struct {
+		Reply chan Snapshot
+	}
 	EvUpdate       struct{ U Update }
 	EvDisconnected struct{ WorkerID string }
 	EvTick         struct{ Now time.Time }
 )
+
+// Snapshot is a read-only copy of the loop's state, for /status and the
+// dashboard stream.
+type Snapshot struct {
+	Version  int     `json:"version"`
+	Round    int     `json:"round"`
+	Epoch    int     `json:"epoch"`
+	Accuracy float64 `json:"accuracy"`
+	Loss     float64 `json:"loss"`
+
+	NumShards  int `json:"numShards"`
+	DoneShards int `json:"doneShards"` // returned so far this epoch
+	Pending    int `json:"pending"`
+	Assigned   int `json:"assigned"` // shards out with a worker this round
+	Returned   int `json:"returned"` // results in this round so far
+	LateBuffer int `json:"lateBuffer"`
+	OpenLeases int `json:"openLeases"`
+
+	Workers []WorkerStatus `json:"workers"`
+}
+
+// WorkerStatus is one tile of the dashboard's worker grid.
+type WorkerStatus struct {
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Backend    string `json:"backend"`
+	State      string `json:"state"` // "training" or "idle"
+	Shard      *int   `json:"shard,omitempty"`
+	NumTensors int    `json:"numTensors"`
+}

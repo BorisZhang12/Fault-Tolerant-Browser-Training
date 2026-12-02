@@ -338,20 +338,46 @@ func TestResultTakesItsShardFromTheLease(t *testing.T) {
 	}
 }
 
-// A returning worker is given the next shard without waiting for the round to
-// close, so a fast tab is never idle.
-func TestWorkerIsReassignedAfterReporting(t *testing.T) {
+// Rounds are synchronous: a worker that finishes early waits for the round to
+// close rather than running ahead, so a round averages one delta per worker.
+func TestWorkerWaitsForTheNextRoundAfterReporting(t *testing.T) {
 	f := newFixture(t, testConfig(4))
 	w1, w2 := f.join("w1"), f.join("w2")
 	a1 := f.assignment(w1)
 	f.assignment(w2)
+
 	f.report(w1, a1, 600, 1)
-	next := f.assignment(w1)
-	if next.Shard == a1.Shard {
-		t.Errorf("got shard %d again, want a different one", next.Shard)
+	f.c.Handle(EvTick{Now: f.now})
+	f.noMessage(w1)
+	if len(f.c.Round.Assigned) != 2 {
+		t.Errorf("got %d assigned shards, want 2: one per worker", len(f.c.Round.Assigned))
 	}
-	if next.BaseVersion != 0 {
-		t.Errorf("got base version %d, want 0: the round has not closed yet", next.BaseVersion)
+	if len(f.c.Pending) != 2 {
+		t.Errorf("got %d pending shards, want the other 2 held back", len(f.c.Pending))
+	}
+
+	// Once the round closes, the next one assigns again.
+	f.advance(f.c.Cfg.RoundDeadline + time.Second)
+	f.c.Handle(EvTick{Now: f.now})
+	next := f.assignment(w1)
+	if next.BaseVersion != 1 {
+		t.Errorf("got base version %d, want 1: the new round trains the new model", next.BaseVersion)
+	}
+}
+
+// With fewer workers than shards, a round is as wide as the worker pool: that
+// is what makes more tabs train an epoch in fewer rounds.
+func TestRoundIsAsWideAsTheWorkerPool(t *testing.T) {
+	f := newFixture(t, testConfig(10))
+	workers := []*Worker{f.join("w1"), f.join("w2"), f.join("w3")}
+	for _, w := range workers {
+		f.assignment(w)
+	}
+	if len(f.c.Round.Assigned) != 3 {
+		t.Errorf("got %d assigned shards, want 3", len(f.c.Round.Assigned))
+	}
+	if len(f.c.Pending) != 7 {
+		t.Errorf("got %d pending shards, want 7", len(f.c.Pending))
 	}
 }
 

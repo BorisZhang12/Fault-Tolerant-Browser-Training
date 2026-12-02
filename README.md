@@ -4,17 +4,10 @@ Open a link, and your browser tab joins a training run on its own GPU through We
 
 Version 1 trains a small multilayer perceptron (784 → 128 → 10) on MNIST across many tabs, coordinated by one Go server, and measures how accuracy holds up as the failure rate rises.
 
-> **Status:** milestone 2 of 8. A single tab trains MNIST end to end: the coordinator loads and shards
-> MNIST and serves it over HTTP, and the worker decodes shards, trains the model on its GPU and
-> evaluates on the test set. The weight layout, binary wire format and aggregation math are
-> implemented and tested too. What is left is stubbed with `TODO(milestone N)` markers that match the
-> [build plan](docs/design.md#two-week-timeline): the WebSocket protocol and state loop, leases and
-> heartbeats, the chaos harness, the experiments and the dashboard.
->
-> Measured so far: **96.73% test accuracy after 5 epochs** (60,000 images per epoch, batch 32,
-> SGD 0.05), with the tensor count flat across epochs. That run used the CPU backend under Node
-> against a live coordinator, not a browser tab on WebGPU, so it stands for the data path, weight
-> layout and hyperparameters only. `worker/src/mnist.e2e.test.ts` reproduces it.
+> **Status:** milestone 3 of 8 done. Many tabs now train one model together, coordinated by the Go
+> state loop over WebSockets. What is left is marked with `TODO(milestone N)` in the code: enforcing
+> heartbeat timeouts and lease expiry (4), the chaos harness (5), the experiments (6) and the
+> dashboard (7). Per-milestone results are below.
 
 ## How it works
 
@@ -25,16 +18,66 @@ Version 1 trains a small multilayer perceptron (784 → 128 → 10) on MNIST acr
 
 The full design, with rejected alternatives and the failure matrix, is in [docs/design.md](docs/design.md).
 
+## Milestones
+
+Eight milestones, from the [build plan](docs/design.md#two-week-timeline). Every result below comes
+from a run that can be reproduced with the command next to it.
+
+| # | What was built | Result |
+|---|---|---|
+| 1 | The design doc: protocol, failure matrix, timing defaults, and the rejected alternative for every decision | [docs/design.md](docs/design.md) |
+| 2 | One tab trains MNIST: the coordinator loads and shards MNIST and serves it over HTTP; the worker decodes shards, trains 784→128→10 on its GPU and evaluates | **96.73%** test accuracy after 5 epochs, tensor count flat |
+| 3 | Coordinator plus many tabs: the single-goroutine state loop with rounds, leases and weighted aggregation, the WebSocket worker protocol, test-set evaluation in Go, and JSON Lines run logs | 5 workers: **96.17%** after 15 epochs, **93.75%** after 5 ([why](#what-five-workers-cost)) |
+
+Milestone 2: `cd worker && COORDINATOR_URL=http://localhost:8080 npx vitest run src/mnist.e2e.test.ts`
+Milestone 3: `cd worker && COORDINATOR_URL=http://localhost:8080 npx vitest run src/multi.e2e.test.ts`
+
+Both reproduce on the CPU backend under Node against a live coordinator, so they stand for the
+protocol, the aggregation and the hyperparameters. A real tab reports the `webgpu` backend to the
+coordinator, and the dashboard in milestone 7 will show it per worker. The run folders behind the
+numbers above are committed: [`runs/m3-5x15`](runs/m3-5x15) (5 workers, 15 epochs),
+[`runs/m3`](runs/m3) (5 workers, 5 epochs) and [`runs/m3-control`](runs/m3-control) (1 worker).
+
+### What five workers cost
+
+Five workers reach the single tab's accuracy, but they need about three times the epochs:
+
+| Setup | Rounds per epoch | Measured |
+|---|---|---|
+| 1 tab, training itself (milestone 2) | — | 96.73% after 5 epochs |
+| 1 worker through the coordinator | 100 | 94.79% after 2 epochs (the control run) |
+| 5 workers through the coordinator | 20 | 93.75% after 5 epochs; 96.17% after 15, past 95% during epoch 10 |
+
+A round averages one delta per worker, so five workers update the model 20 times per epoch where one
+worker updates it 100 times: the same number of epochs moves the weights less far. That this is the
+averaging and not a bug in the aggregation is what the one-worker control run shows — driven through
+the coordinator it reproduces milestone 2's trajectory (92.90% after one epoch, 94.79% after two,
+against 95.92% after three in the tab), because with one worker each round applies one shard's delta
+in full, which is exactly what a single tab did on its own.
+
+The usual answer is to scale the learning rate with the worker count. The design doc fixes the rate
+at 0.05 and makes wall-clock time to 95% an experiment (E2), so this is recorded here rather than
+tuned away.
+
+Both five-worker runs also exercised the fault-tolerance paths without being asked to: one round in
+each closed at its deadline on a quorum, and the stragglers' results arrived afterwards, were carried
+into the next round and down-weighted by `s(τ) = 1 / (1 + τ)` rather than thrown away.
+
+Still to come: enforcing heartbeat timeouts and lease expiry (4), the Playwright chaos harness (5),
+experiments E1–E5 with charts (6), the dashboard and demo video (7), and the write-up (8).
+
 ## Repository layout
 
 ```text
 coordinator/          Go: state loop, leases, aggregation, eval, checkpoints
   cmd/coordinator/    main.go, flags, HTTP endpoints
   cmd/fetch-mnist/    one-off MNIST download into data/
-  internal/state/     Coordinator, Worker, Lease, Round; config; aggregation
-  internal/protocol/  JSON messages, binary frame encode/decode
-  internal/model/     flat weight layout (101,770 params), init
+  internal/state/     the state loop: rounds, leases, aggregation, epochs
+  internal/transport/ WebSocket worker protocol, /status
+  internal/protocol/  JSON messages, binary frame encode/decode, lease IDs
+  internal/model/     flat weight layout (101,770 params), init, gonum eval
   internal/data/      MNIST loading and sharding
+  internal/runlog/    events.jsonl and metrics.jsonl per run
 worker/               TypeScript + Vite + TensorFlow.js (WebGPU backend)
 dashboard/            React + Vite + Recharts
 harness/              TypeScript + Playwright chaos runs

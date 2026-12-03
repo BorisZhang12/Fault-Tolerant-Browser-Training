@@ -76,6 +76,15 @@ export function coordinatorArgs(spec: RunSpec, opts: Options): string[] {
 
 /** Starts a coordinator for one run and waits until it answers /status. */
 export async function startCoordinator(spec: RunSpec, opts: Options = DEFAULT_OPTIONS): Promise<Coordinator> {
+  const url = `http://127.0.0.1:${opts.port}`;
+  // A coordinator already on this port answers /status, and the run below would
+  // then drive someone else's training and write a run folder for it: a result
+  // that looks real and measures nothing. Our own process would have failed to
+  // bind, but its exit arrives too late to notice.
+  if (await answers(url)) {
+    throw new Error(`something is already answering ${url}/status; stop it before starting a run`);
+  }
+
   const args = coordinatorArgs(spec, opts);
   const child = spawn(await binaryPath(), args, { cwd: repoRoot, stdio: ["ignore", "ignore", "pipe"] });
 
@@ -99,7 +108,6 @@ ${err.message}`;
     if (exit === null) exit = { code: null, signal: null };
   });
 
-  const url = `http://127.0.0.1:${opts.port}`;
   const coordinator: Coordinator = {
     url,
     args,
@@ -148,6 +156,15 @@ async function stopChild(child: ChildProcess, hasExited: () => boolean): Promise
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   child.kill();
   await exited;
+}
+
+async function answers(url: string): Promise<boolean> {
+  try {
+    await fetchStatus(url);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function fetchStatus(url: string): Promise<Status> {

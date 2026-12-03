@@ -10,7 +10,14 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { expandRuns, type ExperimentConfig } from "./config";
-import { coordinatorArgs, DEFAULT_OPTIONS, saveRunConfig, type Status, waitForEpochs } from "./coordinator";
+import {
+  coordinatorArgs,
+  DEFAULT_OPTIONS,
+  saveRunConfig,
+  startCoordinator,
+  type Status,
+  waitForEpochs,
+} from "./coordinator";
 
 const base: ExperimentConfig = {
   id: "E9",
@@ -110,3 +117,19 @@ async function fakeStatus(next: () => Partial<Status>): Promise<{ url: string; c
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
+
+test("a coordinator already on the port is refused, not adopted", async () => {
+  // It answers /status, so without this check a run would drive it, measure its
+  // training and write a run folder that looks real.
+  const { url, close } = await fakeStatus(() => ({ epoch: 7 }));
+  try {
+    const [run] = expandRuns(base);
+    const port = Number(new URL(url).port);
+    await assert.rejects(
+      () => startCoordinator(run, { ...DEFAULT_OPTIONS, port }),
+      /already answering/,
+    );
+  } finally {
+    await close();
+  }
+});

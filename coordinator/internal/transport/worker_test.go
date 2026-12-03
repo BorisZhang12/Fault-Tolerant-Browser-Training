@@ -32,7 +32,11 @@ func newHarness(t *testing.T, shards int) *harness {
 	cfg := state.DefaultConfig()
 	cfg.NumShards = shards
 	cfg.HeartbeatInterval = 50 * time.Millisecond
+	return newHarnessWith(t, cfg)
+}
 
+func newHarnessWith(t *testing.T, cfg state.Config) *harness {
+	t.Helper()
 	coord, err := state.New(state.Options{
 		Cfg:     cfg,
 		Weights: model.InitWeights(1),
@@ -490,5 +494,41 @@ func TestFiveTabsCompleteAnEpoch(t *testing.T) {
 	}
 	if snap.Version < 2 {
 		t.Errorf("got version %d, want at least 2 after an epoch of %d shards", snap.Version, shards)
+	}
+}
+
+// A tab that stops heartbeating is hung up on, not waited for: the coordinator
+// drops it after DeadAfter, closes its connection and requeues its shard. This
+// is the case a closed socket cannot cover, where a frozen tab holds its
+// connection open while training nothing.
+func TestQuietTabIsHungUpOn(t *testing.T) {
+	cfg := state.DefaultConfig()
+	cfg.NumShards = 4
+	cfg.HeartbeatInterval = 50 * time.Millisecond
+	cfg.DeadAfter = 100 * time.Millisecond
+	h := newHarnessWith(t, cfg)
+
+	tb := h.dial()
+	tb.hello("frozen-tab")
+	assigned := tb.assignment()
+
+	// No heartbeat ever follows. Reading until the error is how the tab learns
+	// the coordinator closed the connection.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var err error
+	for err == nil {
+		_, _, err = tb.conn.Read(ctx)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("the coordinator never closed the connection of a tab that stopped heartbeating")
+	}
+
+	eventually(t, "the frozen tab's shard to be requeued", func() bool {
+		snap := h.status()
+		return len(snap.Workers) == 0 && snap.Pending == cfg.NumShards && snap.OpenLeases == 0
+	})
+	if h.status().DoneShards != 0 {
+		t.Errorf("shard %d never returned; it must not count towards the epoch", assigned.Shard)
 	}
 }

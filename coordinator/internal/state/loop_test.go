@@ -51,6 +51,17 @@ func testConfig(shards int) Config {
 
 func (f *fixture) advance(d time.Duration) { f.now = f.now.Add(d) }
 
+// advanceAlive moves the clock forward while every worker keeps heartbeating,
+// which is what a live pool does: a tab's heartbeat timer runs whether or not
+// it is busy training. Tests about deadlines and staleness use this, so the
+// reaper does not quietly empty the pool underneath them.
+func (f *fixture) advanceAlive(d time.Duration) {
+	f.advance(d)
+	for id := range f.c.Workers {
+		f.c.Handle(EvHeartbeat{WorkerID: id})
+	}
+}
+
 // join adds a worker with a roomy outbound queue and returns it.
 func (f *fixture) join(id string) *Worker {
 	f.t.Helper()
@@ -125,7 +136,7 @@ func TestReportedVersionDecidesStaleness(t *testing.T) {
 	aFirst, _, _, aSlow := f.assignment(a), f.assignment(b), f.assignment(c), f.assignment(slow)
 
 	f.report(a, aFirst, 600, 1)
-	f.advance(cfg.RoundDeadline + time.Second)
+	f.advanceAlive(cfg.RoundDeadline + time.Second)
 	f.c.Handle(EvTick{Now: f.now})
 	if f.c.Version != 1 {
 		t.Fatalf("got version %d, want 1", f.c.Version)
@@ -135,7 +146,7 @@ func TestReportedVersionDecidesStaleness(t *testing.T) {
 	f.reportAt(slow, aSlow, 600, 4, 1)
 	before := f.c.Weights[0]
 	f.report(a, f.assignment(a), 600, 0)
-	f.advance(cfg.RoundDeadline + time.Second)
+	f.advanceAlive(cfg.RoundDeadline + time.Second)
 	f.c.Handle(EvTick{Now: f.now})
 
 	// Both updates are at staleness 0, so the average is (0 + 4) / 2 = 2,
@@ -302,7 +313,7 @@ func TestRoundClosesAtDeadlineOnQuorum(t *testing.T) {
 	a1, a2 := f.assignment(w1), f.assignment(w2)
 
 	f.report(w1, a1, 600, 1)
-	f.advance(cfg.RoundDeadline + time.Second)
+	f.advanceAlive(cfg.RoundDeadline + time.Second)
 	f.c.Handle(EvTick{Now: f.now})
 
 	if f.c.Version != 1 {
@@ -331,7 +342,7 @@ func TestRoundStaysOpenBelowQuorum(t *testing.T) {
 		assigns[i] = f.assignment(w)
 	}
 	f.report(workers[0], assigns[0], 600, 1)
-	f.advance(cfg.RoundDeadline + time.Second)
+	f.advanceAlive(cfg.RoundDeadline + time.Second)
 	f.c.Handle(EvTick{Now: f.now})
 	if f.c.Version != 0 {
 		t.Errorf("got version %d, want 0: one of four shards is below a 75%% quorum", f.c.Version)
@@ -342,7 +353,7 @@ func TestRoundStaysOpenBelowQuorum(t *testing.T) {
 // to aggregate, and closing would spend a version on nothing.
 func TestRoundWithNoAssignmentsNeverCloses(t *testing.T) {
 	f := newFixture(t, testConfig(2))
-	f.advance(time.Hour)
+	f.advanceAlive(time.Hour)
 	f.c.Handle(EvTick{Now: f.now})
 	if f.c.Version != 0 || f.c.RoundNum != 0 {
 		t.Errorf("got version %d round %d, want 0 and 0", f.c.Version, f.c.RoundNum)
@@ -417,7 +428,7 @@ func TestWorkerWaitsForTheNextRoundAfterReporting(t *testing.T) {
 	}
 
 	// Once the round closes, the next one assigns again.
-	f.advance(f.c.Cfg.RoundDeadline + time.Second)
+	f.advanceAlive(f.c.Cfg.RoundDeadline + time.Second)
 	f.c.Handle(EvTick{Now: f.now})
 	next := f.assignment(w1)
 	if next.BaseVersion != 1 {
@@ -585,7 +596,7 @@ func TestLateResultIsCarriedIntoTheNextRound(t *testing.T) {
 	aFirst, _, _, aSlow := f.assignment(a), f.assignment(b), f.assignment(c), f.assignment(slow)
 
 	f.report(a, aFirst, 600, 1)
-	f.advance(cfg.RoundDeadline + time.Second)
+	f.advanceAlive(cfg.RoundDeadline + time.Second)
 	f.c.Handle(EvTick{Now: f.now})
 	if f.c.Version != 1 {
 		t.Fatalf("got version %d, want 1: one of four shards meets a 25%% quorum", f.c.Version)
@@ -601,7 +612,7 @@ func TestLateResultIsCarriedIntoTheNextRound(t *testing.T) {
 	// (600*1*0 + 600*0.5*4) / (600 + 300) = 4/3.
 	before := f.c.Weights[0]
 	f.report(a, f.assignment(a), 600, 0)
-	f.advance(cfg.RoundDeadline + time.Second)
+	f.advanceAlive(cfg.RoundDeadline + time.Second)
 	f.c.Handle(EvTick{Now: f.now})
 	if f.c.Version != 2 {
 		t.Fatalf("got version %d, want 2", f.c.Version)
@@ -625,13 +636,13 @@ func TestLateResultIsDroppedUnderTheDropStrategy(t *testing.T) {
 	aFirst, _, _, aSlow := f.assignment(a), f.assignment(b), f.assignment(c), f.assignment(slow)
 
 	f.report(a, aFirst, 600, 1)
-	f.advance(cfg.RoundDeadline + time.Second)
+	f.advanceAlive(cfg.RoundDeadline + time.Second)
 	f.c.Handle(EvTick{Now: f.now})
 	f.report(slow, aSlow, 600, 4)
 
 	before := f.c.Weights[0]
 	f.report(a, f.assignment(a), 600, 0)
-	f.advance(cfg.RoundDeadline + time.Second)
+	f.advanceAlive(cfg.RoundDeadline + time.Second)
 	f.c.Handle(EvTick{Now: f.now})
 	if got := f.c.Weights[0] - before; got != 0 {
 		t.Errorf("got a change of %v, want 0: a stale update is dropped", got)
@@ -654,7 +665,7 @@ func TestBufferedResultLosesToAFreshOneForTheSameShard(t *testing.T) {
 	aFirst, aSlow := f.assignment(a), f.assignment(slow)
 
 	f.report(a, aFirst, 600, 1)
-	f.advance(cfg.RoundDeadline + time.Second)
+	f.advanceAlive(cfg.RoundDeadline + time.Second)
 	f.c.Handle(EvTick{Now: f.now})
 	if f.c.Version != 1 {
 		t.Fatalf("got version %d, want 1", f.c.Version)
@@ -762,7 +773,7 @@ func TestRepeatedRoundsStayConsistent(t *testing.T) {
 			default:
 			}
 		}
-		f.advance(2 * time.Second)
+		f.advanceAlive(2 * time.Second)
 		f.c.Handle(EvTick{Now: f.now})
 	}
 	if len(f.c.Leases) > len(workers) {
@@ -778,5 +789,77 @@ func TestRepeatedRoundsStayConsistent(t *testing.T) {
 		if shard < 0 || shard >= f.c.Cfg.NumShards {
 			t.Errorf("shard %d is outside the shard range", shard)
 		}
+	}
+}
+
+// A tab that goes quiet is dropped after Cfg.DeadAfter even though its socket
+// never closed, and its shard goes back to the queue. Closing its outbound
+// channel is what hangs up the connection.
+func TestQuietWorkerIsReaped(t *testing.T) {
+	f := newFixture(t, testConfig(4))
+	w := f.join("w1")
+	a := f.assignment(w)
+
+	f.advance(f.c.Cfg.DeadAfter - time.Second)
+	f.c.Handle(EvTick{Now: f.now})
+	if len(f.c.Workers) != 1 {
+		t.Fatal("the worker went quiet one second ago; it is not dead yet")
+	}
+
+	f.advance(time.Second)
+	f.c.Handle(EvTick{Now: f.now})
+	if len(f.c.Workers) != 0 {
+		t.Error("the quiet worker should be gone")
+	}
+	if !f.c.isPending(a.Shard) {
+		t.Errorf("shard %d should be pending again", a.Shard)
+	}
+	if _, ok := f.c.Leases[a.LeaseID]; ok {
+		t.Error("the lease should be revoked")
+	}
+	if _, open := <-w.Out; open {
+		t.Error("the outbound channel should be closed, which ends the connection")
+	}
+}
+
+func TestHeartbeatKeepsAWorkerAlive(t *testing.T) {
+	f := newFixture(t, testConfig(4))
+	w := f.join("w1")
+	for i := 0; i < 5; i++ {
+		f.advance(f.c.Cfg.DeadAfter - time.Second)
+		f.c.Handle(EvHeartbeat{WorkerID: w.ID})
+		f.c.Handle(EvTick{Now: f.now})
+	}
+	if len(f.c.Workers) != 1 {
+		t.Error("a worker that keeps heartbeating must never be reaped")
+	}
+}
+
+// The point of the timeout: a round does not wait for a tab that died, so the
+// survivor's result closes it and training moves on.
+func TestRoundClosesAfterAStragglerDies(t *testing.T) {
+	f := newFixture(t, testConfig(4))
+	w1, w2 := f.join("w1"), f.join("w2")
+	a1, a2 := f.assignment(w1), f.assignment(w2)
+	f.report(w1, a1, 600, 1)
+	if f.c.Version != 0 {
+		t.Fatalf("got version %d, want 0: the round is still waiting for w2", f.c.Version)
+	}
+
+	f.advance(f.c.Cfg.DeadAfter)
+	f.c.Handle(EvHeartbeat{WorkerID: w1.ID}) // w1 is alive; w2 has gone quiet
+	f.c.Handle(EvTick{Now: f.now})
+
+	if len(f.c.Workers) != 1 {
+		t.Fatalf("got %d workers, want only the live one", len(f.c.Workers))
+	}
+	if f.c.Version != 1 {
+		t.Errorf("got version %d, want 1: w1's result should have closed the round", f.c.Version)
+	}
+	if f.c.Done[a2.Shard] {
+		t.Errorf("shard %d never returned; it must not count towards the epoch", a2.Shard)
+	}
+	if !f.c.isPending(a2.Shard) && f.c.Round.Assigned[a2.Shard] == nil {
+		t.Errorf("shard %d should be retried", a2.Shard)
 	}
 }

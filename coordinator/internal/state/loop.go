@@ -137,8 +137,8 @@ func (c *Coordinator) workerJoined(e EvWorkerJoined) {
 
 func (c *Coordinator) heartbeat(e EvHeartbeat) {
 	if w, ok := c.Workers[e.WorkerID]; ok {
-		// Heartbeats only refresh liveness here; acting on a missing one is
-		// TODO(milestone 4), together with lease expiry.
+		// A heartbeat is the only thing that keeps a worker alive: the tick
+		// drops anyone who has gone quiet for Cfg.DeadAfter.
 		w.LastBeat = c.now()
 		w.NumTensors = e.NumTensors
 		w.Busy = e.Busy
@@ -146,17 +146,22 @@ func (c *Coordinator) heartbeat(e EvHeartbeat) {
 }
 
 func (c *Coordinator) disconnected(workerID string) {
-	w, ok := c.Workers[workerID]
-	if !ok {
-		return
+	if w, ok := c.Workers[workerID]; ok {
+		c.removeWorker(w, "worker_disconnected")
 	}
-	delete(c.Workers, workerID)
+}
+
+// removeWorker forgets a worker and requeues whatever it was training. Closing
+// Out is also how the loop hangs up on a worker it declared dead: the writer
+// goroutine ends, and the connection goes with it.
+func (c *Coordinator) removeWorker(w *Worker, reason string) {
+	delete(c.Workers, w.ID)
 	close(w.Out)
 	if w.Lease != nil {
-		c.revokeLease(w.Lease, "worker_disconnected")
+		c.revokeLease(w.Lease, reason)
 	}
 	c.event(runlog.Event{
-		Kind: runlog.KindWorkerLeft, WorkerID: workerID, Label: w.Label,
+		Kind: runlog.KindWorkerLeft, WorkerID: w.ID, Label: w.Label, Reason: reason,
 		Workers: runlog.Int(len(c.Workers)),
 	})
 	c.assignPending()
@@ -245,11 +250,24 @@ func (c *Coordinator) update(u Update) {
 }
 
 func (c *Coordinator) tick(now time.Time) {
-	// TODO(milestone 4): mark workers dead after Cfg.DeadAfter without a
-	// heartbeat, and revoke leases past their expiry.
-	_ = now
+	c.reapDeadWorkers(now)
+	// TODO(milestone 4): revoke leases past their expiry.
 	c.assignPending()
 	c.closeRoundIfReady()
+}
+
+// reapDeadWorkers drops every worker that has missed Cfg.DeadAfter worth of
+// heartbeats. A frozen tab can hold its socket open indefinitely, so a closed
+// connection alone is not enough to notice it; only the timeout catches it. Its
+// shard goes back to the pending queue, and the round it was holding up can
+// close on quorum. Workers are reaped in ID order so a replayed run reaps them
+// in the same order.
+func (c *Coordinator) reapDeadWorkers(now time.Time) {
+	for _, id := range slices.Sorted(maps.Keys(c.Workers)) {
+		if w := c.Workers[id]; now.Sub(w.LastBeat) >= c.Cfg.DeadAfter {
+			c.removeWorker(w, "heartbeat_timeout")
+		}
+	}
 }
 
 // assignPending hands a shard to every idle worker that has not already had one

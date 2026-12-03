@@ -74,6 +74,9 @@ func (s *Server) WorkerHandler() http.HandlerFunc {
 
 // serve runs one worker's whole life: hello, welcome, then its reader loop.
 func (s *Server) serve(ctx context.Context, conn *websocket.Conn) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	hello, err := readHello(ctx, conn)
 	if err != nil {
 		return err
@@ -114,6 +117,10 @@ func (s *Server) serve(ctx context.Context, conn *websocket.Conn) error {
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
+		// The state loop closes Out when it drops this worker, including when it
+		// declares a quiet tab dead. Cancelling here unblocks the reader too, so
+		// the loop's decision is what closes the connection.
+		defer cancel()
 		writeLoop(ctx, conn, worker.Out)
 	}()
 

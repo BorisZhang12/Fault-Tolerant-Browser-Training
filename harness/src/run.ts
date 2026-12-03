@@ -6,7 +6,17 @@
 // opens 5 s later. A fraction of the tabs can be slowed to imitate a weak
 // device.
 
-import { fetchStatus, sleep, type Status } from "./coordinator";
+import type { RunSpec } from "./config";
+import {
+  coordinatorArgs,
+  fetchStatus,
+  type Options,
+  saveRunConfig,
+  sleep,
+  startCoordinator,
+  type Status,
+  waitForEpochs,
+} from "./coordinator";
 import { openTab, type Tab } from "./tabs";
 
 import type { Browser } from "playwright";
@@ -104,6 +114,74 @@ async function waitForPool(url: string, tabs: number, timeoutMs = 60_000): Promi
     }
     await sleep(500);
   }
+}
+
+/** Runs one point of an experiment and returns where its logs went. */
+export async function executeRun(spec: RunSpec, browser: Browser, opts: Options, headless: boolean): Promise<void> {
+  const slowTabs = slowTabCount(spec.tabs, spec.slowFraction);
+  const slowMs = slowMsFor(spec.slowFactor);
+  console.log(
+    `\n${spec.runId}: ${spec.tabs} tabs, ${Math.round(100 * spec.killRate)}% killed per minute, ` +
+      `${slowTabs} slowed by ${slowMs} ms per step, ${spec.epochs} epochs` +
+      (spec.strategy === undefined ? "" : `, ${spec.strategy}`),
+  );
+
+  const started = Date.now();
+  const coordinator = await startCoordinator(spec, opts);
+  const backends = new Set<string>();
+  let deaths = 0;
+  let final: Status | null = null;
+
+  try {
+    let opened = 0;
+    const nextLabel = () => `tab-${++opened}`;
+    const slots: Slot[] = [];
+    for (let i = 0; i < spec.tabs; i++) {
+      const slot: Slot = { slowMs: i < slowTabs ? slowMs : 0, tab: null, replacing: null };
+      slot.tab = await openTab(browser, coordinator.url, nextLabel(), slot.slowMs);
+      slots.push(slot);
+    }
+
+    await waitForPool(coordinator.url, spec.tabs);
+    const chaos = startChaos(browser, coordinator.url, slots, spec.killRate, nextLabel);
+    try {
+      final = await waitForEpochs(
+        coordinator.url,
+        spec.epochs,
+        (status) => {
+          for (const worker of status.workers) backends.add(worker.backend);
+          console.log(
+            `  epoch ${status.epoch}/${spec.epochs}: accuracy ${(100 * status.accuracy).toFixed(2)}%, ` +
+              `round ${status.round}, ${status.workers.length} tabs, ${chaos.deaths()} deaths, ` +
+              `${((Date.now() - started) / 1000).toFixed(0)} s`,
+          );
+        },
+        RUN_TIMEOUT_MS,
+      );
+    } finally {
+      deaths = chaos.deaths();
+      await chaos.stop();
+    }
+  } finally {
+    // The run's own record, next to its logs, even if the run failed: a folder
+    // that cannot say what produced it is not evidence of anything.
+    await saveRunConfig(opts.runsDir, spec.runId, {
+      run: spec,
+      coordinator: coordinatorArgs(spec, opts).join(" "),
+      headless,
+      backends: [...backends].sort(),
+      deaths,
+      startedAt: new Date(started).toISOString(),
+      elapsedSeconds: Math.round((Date.now() - started) / 1000),
+      final,
+    });
+    await coordinator.stop();
+  }
+
+  console.log(
+    `  done in ${Math.round((Date.now() - started) / 1000)} s: accuracy ` +
+      `${(100 * (final?.accuracy ?? 0)).toFixed(2)}%, ${deaths} deaths, backend ${[...backends].join("+") || "unknown"}`,
+  );
 }
 
 

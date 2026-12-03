@@ -16,6 +16,15 @@ jobs:
         with: { node-version: 22 }
       - run: cd worker && npm install && npm test && npm run build
 
+  harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      # No browsers here: this covers the harness's own logic, not a chaos run.
+      - run: cd harness && npm install --ignore-scripts && npm run typecheck && npm test
+
   # Guards milestone 2's done line: the worker decodes the shards the Go
   # coordinator serves and trains on them to a real accuracy. Reduced from the
   # full 5 epochs because CI has no GPU and runs on the CPU backend.

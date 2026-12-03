@@ -1,14 +1,22 @@
-// Chaos harness: the kill schedule and the slow model, which are what the
-// experiments' numbers rest on.
+// Chaos harness: run an experiment unattended and leave a run folder behind for
+// every point it measures.
 //
-// The design's kill rate is per minute: every 10 s each live tab is closed with
-// probability p/6, so about p of the pool dies per minute, and a replacement
-// opens 5 s later. A fraction of the tabs can be slowed to imitate a weak
-// device.
-
-import type { RunSpec } from "./config";
+//	cd harness && npm run experiment -- --config ../experiments/configs/E3.json
+//	                                    [--headed] [--port 8080]
+//
+// One run at a time: a coordinator of its own, a pool of Chromium tabs, and a
+// kill schedule. Every 10 s each live tab is closed with probability p/6, so
+// about p of the pool dies per minute, and a replacement opens 5 s later, which
+// keeps the pool near N while membership keeps changing. A fraction of the
+// tabs can be slowed to imitate a weak device.
+//
+// Nothing here measures anything: the coordinator's run log is the measurement,
+// and experiments/plot.py reads it. The harness only has to make the failures
+// happen and record what it did.
+import { readConfig, expandRuns, type RunSpec } from "./config";
 import {
   coordinatorArgs,
+  DEFAULT_OPTIONS,
   fetchStatus,
   type Options,
   saveRunConfig,
@@ -17,7 +25,8 @@ import {
   type Status,
   waitForEpochs,
 } from "./coordinator";
-import { openTab, type Tab } from "./tabs";
+import { launchBrowser, openTab, type Tab } from "./tabs";
+import { pathToFileURL } from "node:url";
 
 import type { Browser } from "playwright";
 
@@ -184,7 +193,41 @@ export async function executeRun(spec: RunSpec, browser: Browser, opts: Options,
   );
 }
 
+async function main(argv: string[]): Promise<void> {
+  const configPath = flag(argv, "--config");
+  if (configPath === undefined) throw new Error("usage: npm run experiment -- --config <config.json> [--headed] [--port N]");
+  const headless = !argv.includes("--headed");
+  const port = Number(flag(argv, "--port") ?? DEFAULT_OPTIONS.port);
+  const opts: Options = { ...DEFAULT_OPTIONS, port };
+
+  const cfg = await readConfig(configPath);
+  const runs = expandRuns(cfg);
+  console.log(`${cfg.id}: ${cfg.question}\n${runs.length} runs, ${headless ? "headless" : "headed"}`);
+
+  const browser = await launchBrowser(headless);
+  try {
+    for (const spec of runs) {
+      await executeRun(spec, browser, opts, headless);
+    }
+  } finally {
+    await browser.close();
+  }
+  console.log(`\n${cfg.id}: ${runs.length} runs done; plot them with: make plots`);
+}
+
+function flag(argv: string[], name: string): string | undefined {
+  const at = argv.indexOf(name);
+  return at === -1 ? undefined : argv[at + 1];
+}
 
 function describe(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+// The tests import the pure parts above, so only a direct run starts an experiment.
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).catch((err: unknown) => {
+    console.error(describe(err));
+    process.exit(1);
+  });
 }

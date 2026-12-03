@@ -4,10 +4,10 @@ Open a link, and your browser tab joins a training run on its own GPU through We
 
 Version 1 trains a small multilayer perceptron (784 → 128 → 10) on MNIST across many tabs, coordinated by one Go server, and measures how accuracy holds up as the failure rate rises.
 
-> **Status:** milestone 4 of 8 done. Many tabs train one model together, and any of them can now
-> die at any moment: the coordinator hangs up on a tab that stops heartbeating, revokes a lease
-> that outlives its grace period, and requeues both their shards. What is left is marked with
-> `TODO(milestone N)` in the code: the chaos harness (5), the experiments (6) and the dashboard (7).
+> **Status:** milestone 5 of 8 done. Many tabs train one model together, any of them can die at
+> any moment, and the chaos harness now does that unattended: a coordinator per run, Chromium tabs
+> that join and die on a schedule, and a run folder left behind for every point measured. What is
+> left is marked with `TODO(milestone N)` in the code: the experiments (6) and the dashboard (7).
 > Per-milestone results are below.
 
 ## How it works
@@ -30,10 +30,12 @@ from a run that can be reproduced with the command next to it.
 | 2 | One tab trains MNIST: the coordinator loads and shards MNIST and serves it over HTTP; the worker decodes shards, trains 784→128→10 on its GPU and evaluates | **96.73%** test accuracy after 5 epochs, tensor count flat |
 | 3 | Coordinator plus many tabs: the single-goroutine state loop with rounds, leases and weighted aggregation, the WebSocket worker protocol, test-set evaluation in Go, and JSON Lines run logs | 5 workers: **96.17%** after 15 epochs, **93.75%** after 5 ([why](#what-five-workers-cost)) |
 | 4 | Failures enforced, not just described: a tab that stops heartbeating is hung up on after 6 s, and a lease that outlives the round deadline plus its grace is revoked; both put the shard back in the queue | 3 tabs, each killed mid-shard: **90.90%** after one epoch against **90.44%** undisturbed, 3 shards retrained, none lost ([detail](#what-a-tab-death-costs)) |
+| 5 | The chaos harness: one coordinator per run, each tab a Chromium tab in its own context, and a kill schedule that closes every live tab with probability p/6 every 10 s and opens a replacement 5 s later | 3 tabs at 100% killed per minute: 4 deaths, every one replaced, **91.07%** after one epoch on real WebGPU, all 100 shards counted ([`runs/M5-3tabs-kill100-slow34x3-seed1`](runs/M5-3tabs-kill100-slow34x3-seed1)) |
 
 Milestone 2: `cd worker && COORDINATOR_URL=http://localhost:8080 npx vitest run src/mnist.e2e.test.ts`
 Milestone 3: `cd worker && COORDINATOR_URL=http://localhost:8080 npx vitest run src/multi.e2e.test.ts`
 Milestone 4: `cd worker && COORDINATOR_URL=http://localhost:8080 npx vitest run src/chaos.e2e.test.ts`
+Milestone 5: `make experiment E=M5` (90 s, needs a browser with WebGPU; `make install` first)
 
 Both reproduce on the CPU backend under Node against a live coordinator, so they stand for the
 protocol, the aggregation and the hyperparameters. A real tab reports the `webgpu` backend to the
@@ -91,8 +93,8 @@ cannot report is a tab that answers nothing while holding its connection open; t
 by the heartbeat timeout and covered by the coordinator's own tests
 (`TestQuietTabIsHungUpOn`), because a correctly working client cannot imitate a frozen one.
 
-Still to come: the Playwright chaos harness (5), experiments E1–E5 with charts (6), the dashboard
-and demo video (7), and the write-up (8).
+Still to come: experiments E1–E5 with charts (6), the dashboard and demo video (7), and the
+write-up (8).
 
 ## Repository layout
 
@@ -141,7 +143,10 @@ ms, for imitating a weak device) and `?worker=` (a label for the logs) control t
 | E4 | Drop or down-weight stale updates? | 10 tabs, 30% kill rate, both strategies |
 | E5 | What do slow workers cost? | 10 tabs, 30% slowed 3× |
 
-Results and charts will appear here once a run folder backs them.
+Each one runs with `make experiment E=E3`, which expands its config
+([`experiments/configs`](experiments/configs)) into one run per tab count, kill rate, strategy and
+seed, and leaves a folder in `runs/` per run holding `events.jsonl`, `metrics.jsonl` and the
+configuration it ran with. Results and charts will appear here once a run folder backs them.
 
 ## Limitations
 

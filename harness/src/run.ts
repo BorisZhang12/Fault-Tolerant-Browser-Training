@@ -33,7 +33,7 @@ import type { Browser } from "playwright";
 /** How often the kill schedule fires. The design's kill rate is per minute. */
 const KILL_TICK_MS = 10_000;
 /** A killed tab's replacement opens this long after it died. */
-const REPLACE_AFTER_MS = 5_000;
+export const REPLACE_AFTER_MS = 5_000;
 /**
  * A slowed tab's delay is a multiple of one training step.
  *
@@ -64,14 +64,18 @@ export function slowTabCount(tabs: number, slowFraction: number): number {
  * One slot in the pool. A slot keeps its own speed, so replacing a slowed tab
  * leaves the slowed fraction of the pool where the experiment set it.
  */
-interface Slot {
+export interface Slot {
   slowMs: number;
   tab: Tab | null;
   replacing: ReturnType<typeof setTimeout> | null;
 }
 
-/** Kills tabs on the schedule until stop() is called, counting the deaths. */
-function startChaos(browser: Browser, url: string, slots: Slot[], killRate: number, label: () => string) {
+/**
+ * Kills tabs on the schedule until stop() is called, counting the deaths. The
+ * caller supplies open, which is what lets this be tested on a fake clock
+ * without a browser.
+ */
+export function startChaos(open: (slowMs: number) => Promise<Tab>, slots: Slot[], killRate: number) {
   const chance = killProbability(killRate);
   let deaths = 0;
   let stopped = false;
@@ -87,7 +91,7 @@ function startChaos(browser: Browser, url: string, slots: Slot[], killRate: numb
       slot.replacing = setTimeout(() => {
         slot.replacing = null;
         if (stopped) return;
-        void openTab(browser, url, label(), slot.slowMs)
+        void open(slot.slowMs)
           .then((tab) => {
             if (stopped) void tab.close();
             else slot.tab = tab;
@@ -152,7 +156,7 @@ export async function executeRun(spec: RunSpec, browser: Browser, opts: Options,
     }
 
     await waitForPool(coordinator.url, spec.tabs);
-    const chaos = startChaos(browser, coordinator.url, slots, spec.killRate, nextLabel);
+    const chaos = startChaos((slowMs) => openTab(browser, coordinator.url, nextLabel(), slowMs), slots, spec.killRate);
     try {
       final = await waitForEpochs(
         coordinator.url,

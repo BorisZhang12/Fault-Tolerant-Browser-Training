@@ -5,8 +5,8 @@
 // The coordinator must already be built (`make coordinator`), and MNIST already
 // downloaded (`make data`), both of which `make experiment` does first.
 import { spawn, type ChildProcess } from "node:child_process";
-import { access } from "node:fs/promises";
-import { join } from "node:path";
+import { access, mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { RunSpec } from "./config";
@@ -154,6 +154,46 @@ export async function fetchStatus(url: string): Promise<Status> {
   const res = await fetch(`${url}/status`);
   if (!res.ok) throw new Error(`GET ${url}/status: ${res.status}`);
   return (await res.json()) as Status;
+}
+
+/**
+ * Polls /status until the run has finished the epochs it asked for. onEpoch is
+ * called once per completed epoch, for the progress line.
+ */
+export async function waitForEpochs(
+  url: string,
+  epochs: number,
+  onEpoch: (status: Status) => void,
+  timeoutMs: number,
+  pollMs = 500,
+): Promise<Status> {
+  const deadline = Date.now() + timeoutMs;
+  let reported = -1;
+  for (;;) {
+    const status = await fetchStatus(url);
+    if (status.epoch > reported) {
+      reported = status.epoch;
+      onEpoch(status);
+    }
+    if (status.epoch >= epochs) return status;
+    if (Date.now() >= deadline) {
+      throw new Error(`run reached epoch ${status.epoch} of ${epochs} in ${timeoutMs} ms`);
+    }
+    await sleep(pollMs);
+  }
+}
+
+/**
+ * Writes a run's configuration next to its logs, so the run folder explains
+ * itself. runsDir is read the way the coordinator reads it, relative to the
+ * repository root, and an absolute path is taken as given.
+ */
+export async function saveRunConfig(runsDir: string, runId: string, record: unknown): Promise<string> {
+  const dir = resolve(repoRoot, runsDir, runId);
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, "config.json");
+  await writeFile(path, `${JSON.stringify(record, null, 2)}\n`);
+  return path;
 }
 
 export function sleep(ms: number): Promise<void> {

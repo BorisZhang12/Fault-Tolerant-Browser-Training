@@ -863,3 +863,92 @@ func TestRoundClosesAfterAStragglerDies(t *testing.T) {
 		t.Errorf("shard %d should be retried", a2.Shard)
 	}
 }
+
+// revocation reads the next revoke message queued for a worker.
+func (f *fixture) revocation(w *Worker) protocol.Revoke {
+	f.t.Helper()
+	select {
+	case buf := <-w.Out:
+		var r protocol.Revoke
+		if err := json.Unmarshal(buf, &r); err != nil {
+			f.t.Fatalf("worker %s: %v", w.ID, err)
+		}
+		if r.Type != protocol.TypeRevoke {
+			f.t.Fatalf("worker %s: got message type %q, want revoke", w.ID, r.Type)
+		}
+		return r
+	default:
+		f.t.Fatalf("worker %s: no revoke queued", w.ID)
+		return protocol.Revoke{}
+	}
+}
+
+// A tab that heartbeats but never finishes keeps its lease until the round
+// deadline plus the grace period, then loses it and is told to stop.
+func TestExpiredLeaseIsRevoked(t *testing.T) {
+	f := newFixture(t, testConfig(4))
+	w := f.join("w1")
+	a := f.assignment(w)
+
+	f.advanceAlive(f.c.Cfg.RoundDeadline + f.c.Cfg.LeaseGrace - time.Second)
+	f.c.Handle(EvTick{Now: f.now})
+	if _, ok := f.c.Leases[a.LeaseID]; !ok {
+		t.Fatal("the lease still has a second of grace left")
+	}
+
+	f.advanceAlive(time.Second)
+	f.c.Handle(EvTick{Now: f.now})
+
+	if _, ok := f.c.Leases[a.LeaseID]; ok {
+		t.Error("a lease past its expiry should be revoked")
+	}
+	if len(f.c.Workers) != 1 {
+		t.Error("the tab is alive and heartbeating; only its lease expired")
+	}
+	if got := f.revocation(w).LeaseID; got != a.LeaseID {
+		t.Errorf("got revoke for lease %q, want %q", got, a.LeaseID)
+	}
+	if !f.c.Done[a.Shard] && !f.c.isPending(a.Shard) && f.c.Round.Assigned[a.Shard] == nil {
+		t.Errorf("shard %d should be back in the queue", a.Shard)
+	}
+}
+
+// A result for an expired lease is work the coordinator has moved past.
+func TestResultForAnExpiredLeaseIsDiscarded(t *testing.T) {
+	f := newFixture(t, testConfig(4))
+	w := f.join("w1")
+	a := f.assignment(w)
+
+	f.advanceAlive(f.c.Cfg.RoundDeadline + f.c.Cfg.LeaseGrace)
+	f.c.Handle(EvTick{Now: f.now})
+	f.report(w, a, 600, 7)
+
+	if f.c.Version != 0 {
+		t.Errorf("got version %d, want 0: an expired lease's result must not close a round", f.c.Version)
+	}
+	if got := f.c.Weights[0]; got != 0 {
+		t.Errorf("got weight %v, want 0: the expired lease's delta must not land", got)
+	}
+}
+
+// One slow worker must not wedge the run. Nothing can reach the quorum while it
+// holds the only shard, so the round stays open; when its lease expires the
+// shard goes out again and the round closes on the new one.
+func TestSlowWorkerDoesNotStallTheRound(t *testing.T) {
+	f := newFixture(t, testConfig(2))
+	w := f.join("w1")
+	first := f.assignment(w)
+
+	f.advanceAlive(f.c.Cfg.RoundDeadline + f.c.Cfg.LeaseGrace)
+	f.c.Handle(EvTick{Now: f.now})
+	f.revocation(w)
+
+	second := f.assignment(w)
+	if second.LeaseID == first.LeaseID {
+		t.Fatal("the worker should be working under a fresh lease")
+	}
+	f.report(w, second, 600, 1)
+	if f.c.Version != 1 {
+		t.Errorf("got version %d, want 1: the round should close on the reassigned shard", f.c.Version)
+	}
+}

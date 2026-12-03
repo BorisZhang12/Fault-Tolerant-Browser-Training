@@ -25,6 +25,20 @@ export interface ExperimentConfig {
   slowFactor?: number;
 }
 
+/** One run of one configuration: a coordinator, a pool of tabs, a run folder. */
+export interface RunSpec {
+  runId: string;
+  experiment: string;
+  question: string;
+  tabs: number;
+  killRate: number;
+  strategy?: Strategy;
+  slowFraction: number;
+  slowFactor: number;
+  epochs: number;
+  seed: number;
+}
+
 /** Reads and validates one experiment config. */
 export async function readConfig(path: string): Promise<ExperimentConfig> {
   return parseConfig(await readFile(path, "utf8"), path);
@@ -84,4 +98,51 @@ function fractions(value: unknown, where: string): number[] {
     }
   }
   return value as number[];
+}
+
+/**
+ * Every combination the config asks for, in a fixed order: tab count, then kill
+ * rate, then strategy, then seed. The order is the order the runs execute in, so
+ * a rerun of the same config does the same work in the same sequence.
+ */
+export function expandRuns(cfg: ExperimentConfig): RunSpec[] {
+  const runs: RunSpec[] = [];
+  for (const tabs of cfg.tabs) {
+    for (const killRate of cfg.killRates) {
+      for (const strategy of cfg.strategies ?? [undefined]) {
+        for (let seed = 1; seed <= cfg.seeds; seed++) {
+          runs.push({
+            runId: runId(cfg, tabs, killRate, strategy, seed),
+            experiment: cfg.id,
+            question: cfg.question,
+            tabs,
+            killRate,
+            strategy,
+            slowFraction: cfg.slowFraction ?? 0,
+            slowFactor: cfg.slowFactor ?? 1,
+            epochs: cfg.epochs,
+            seed,
+          });
+        }
+      }
+    }
+  }
+  return runs;
+}
+
+/**
+ * A run folder's name, carrying everything that distinguishes the run, so the
+ * plots can read the axes back out of `runs/` without a lookup table. Kill rates
+ * and slow fractions are whole percentages: 0.3 becomes kill30.
+ */
+function runId(cfg: ExperimentConfig, tabs: number, killRate: number, strategy: Strategy | undefined, seed: number): string {
+  const parts = [cfg.id, `${tabs}tabs`, `kill${percent(killRate)}`];
+  if (strategy !== undefined) parts.push(strategy);
+  if ((cfg.slowFraction ?? 0) > 0) parts.push(`slow${percent(cfg.slowFraction ?? 0)}x${cfg.slowFactor ?? 1}`);
+  parts.push(`seed${seed}`);
+  return parts.join("-");
+}
+
+function percent(fraction: number): number {
+  return Math.round(100 * fraction);
 }

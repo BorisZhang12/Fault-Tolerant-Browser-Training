@@ -134,10 +134,15 @@ describe.skipIf(!url)("training through tab deaths", () => {
         expect(last.epoch).toBeGreaterThanOrEqual(epochs);
         expect(last.accuracy).toBeGreaterThanOrEqual(minAccuracy);
 
-        // The pool refilled, and the dead tabs left no lease behind.
-        const end = await status();
-        expect(end.workers.length).toBe(workerCount);
-        expect(end.openLeases).toBeLessThanOrEqual(workerCount);
+        // The pool refills and the dead tabs leave no lease behind, but neither
+        // is instant: the last replacement was still opening its socket when the
+        // epoch closed, and a dead tab's lease is revoked when the coordinator
+        // notices the close. Waiting for both is the assertion; a timeout here
+        // means they never happened.
+        await waitFor("the pool to refill and the dead tabs' leases to go", async () => {
+          const end = await status();
+          return end.workers.length === workerCount && end.openLeases <= workerCount;
+        });
       } finally {
         if (killer !== null) clearInterval(killer);
         live.forEach((c) => c.stop());

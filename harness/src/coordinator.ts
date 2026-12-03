@@ -4,6 +4,9 @@
 //
 // The coordinator must already be built (`make coordinator`), and MNIST already
 // downloaded (`make data`), both of which `make experiment` does first.
+import { spawn, type ChildProcess } from "node:child_process";
+import { access } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { RunSpec } from "./config";
@@ -41,6 +44,16 @@ export interface Status {
   openLeases: number;
   workers: Array<{ id: string; label: string; backend: string; state: string; shard?: number }>;
 }
+
+export interface Coordinator {
+  /** Base URL, e.g. http://127.0.0.1:8080. */
+  url: string;
+  args: string[];
+  status(): Promise<Status>;
+  /** Stops the process and resolves once it has exited. */
+  stop(): Promise<void>;
+}
+
 /** The command line one run needs. Config the run does not vary is left at its default. */
 export function coordinatorArgs(spec: RunSpec, opts: Options): string[] {
   const args = [
@@ -59,4 +72,90 @@ export function coordinatorArgs(spec: RunSpec, opts: Options): string[] {
   ];
   if (spec.strategy !== undefined) args.push("-strategy", spec.strategy);
   return args;
+}
+
+/** Starts a coordinator for one run and waits until it answers /status. */
+export async function startCoordinator(spec: RunSpec, opts: Options = DEFAULT_OPTIONS): Promise<Coordinator> {
+  const args = coordinatorArgs(spec, opts);
+  const child = spawn(await binaryPath(), args, { cwd: repoRoot, stdio: ["ignore", "ignore", "pipe"] });
+
+  // Kept for the error message when a coordinator fails to come up, which is
+  // nearly always missing MNIST or a port already in use.
+  let log = "";
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    log = (log + chunk).slice(-4000);
+  });
+
+  let exit: { code: number | null; signal: string | null } | null = null;
+  child.on("exit", (code, signal) => {
+    exit = { code, signal };
+  });
+  // Without this the default 'error' handler throws out of the event loop and
+  // takes the whole experiment down, instead of failing this one run.
+  child.on("error", (err) => {
+    log = `${log}
+${err.message}`;
+    if (exit === null) exit = { code: null, signal: null };
+  });
+
+  const url = `http://127.0.0.1:${opts.port}`;
+  const coordinator: Coordinator = {
+    url,
+    args,
+    status: () => fetchStatus(url),
+    stop: () => stopChild(child, () => exit !== null),
+  };
+
+  const deadline = Date.now() + opts.startupMs;
+  for (;;) {
+    if (exit !== null) throw new Error(`coordinator exited before it came up: ${log.trim() || "no output"}`);
+    try {
+      await fetchStatus(url);
+      return coordinator;
+    } catch {
+      if (Date.now() >= deadline) {
+        await coordinator.stop();
+        throw new Error(`coordinator did not answer ${url}/status within ${opts.startupMs} ms: ${log.trim()}`);
+      }
+      await sleep(250);
+    }
+  }
+}
+
+// `make coordinator` builds into bin/, so Go names the file for the platform.
+// Windows cannot execute the extension-less name even when the file is there,
+// so an .exe is not optional here, it is the only thing that will spawn.
+async function binaryPath(): Promise<string> {
+  const base = join(repoRoot, "coordinator", "bin", "coordinator");
+  const candidates = process.platform === "win32" ? [`${base}.exe`] : [base, `${base}.exe`];
+  for (const candidate of candidates) {
+    try {
+      await access(candidate);
+      return candidate;
+    } catch {
+      // try the next one
+    }
+  }
+  throw new Error(`no coordinator binary at ${candidates.join(" or ")}; run: make coordinator`);
+}
+
+// The coordinator's run log is written a line at a time, straight to the file,
+// so stopping it abruptly loses nothing. It holds no other state to flush:
+// weights live only in memory until the checkpoints of a later milestone.
+async function stopChild(child: ChildProcess, hasExited: () => boolean): Promise<void> {
+  if (hasExited()) return;
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  child.kill();
+  await exited;
+}
+
+export async function fetchStatus(url: string): Promise<Status> {
+  const res = await fetch(`${url}/status`);
+  if (!res.ok) throw new Error(`GET ${url}/status: ${res.status}`);
+  return (await res.json()) as Status;
+}
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

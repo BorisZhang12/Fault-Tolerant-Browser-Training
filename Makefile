@@ -12,8 +12,10 @@ install:
 data:
 	cd coordinator && go run ./cmd/fetch-mnist -dir ../data/mnist
 
+# Build into bin/ rather than to a file name, so Go adds .exe on Windows: the
+# harness spawns this binary, and Windows will not execute an extension-less one.
 coordinator:
-	cd coordinator && go build -o bin/coordinator ./cmd/coordinator
+	cd coordinator && go build -o bin/ ./cmd/coordinator
 
 worker:
 	cd worker && npm run build

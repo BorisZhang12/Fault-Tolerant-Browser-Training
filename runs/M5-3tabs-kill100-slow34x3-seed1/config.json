@@ -1,0 +1,53 @@
+{
+  "run": {
+    "runId": "M5-3tabs-kill100-slow34x3-seed1",
+    "experiment": "M5",
+    "question": "Does the harness run unattended, killing tabs and logging what happened?",
+    "tabs": 3,
+    "killRate": 1,
+    "slowFraction": 0.34,
+    "slowFactor": 3,
+    "epochs": 1,
+    "seed": 1
+  },
+  "coordinator": "-addr :8080 -run-id M5-3tabs-kill100-slow34x3-seed1 -runs-dir runs -worker-dir worker/dist -data-dir data/mnist -seed 1",
+  "headless": true,
+  "backends": [
+    "webgpu"
+  ],
+  "deaths": 4,
+  "startedAt": "2026-12-03T06:10:31.015Z",
+  "elapsedSeconds": 87,
+  "final": {
+    "version": 37,
+    "round": 37,
+    "epoch": 1,
+    "accuracy": 0.9107,
+    "loss": 0.31374976499198776,
+    "numShards": 100,
+    "doneShards": 0,
+    "pending": 98,
+    "assigned": 2,
+    "returned": 0,
+    "lateBuffer": 0,
+    "openLeases": 2,
+    "workers": [
+      {
+        "id": "b4323394f4594d85",
+        "label": "tab-6",
+        "backend": "webgpu",
+        "state": "training",
+        "shard": 0,
+        "numTensors": 9
+      },
+      {
+        "id": "ff5905ad8d341c43",
+        "label": "tab-4",
+        "backend": "webgpu",
+        "state": "training",
+        "shard": 1,
+        "numTensors": 9
+      }
+    ]
+  }
+}

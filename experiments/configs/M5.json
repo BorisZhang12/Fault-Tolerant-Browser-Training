@@ -1,0 +1,10 @@
+{
+  "id": "M5",
+  "question": "Does the harness run unattended, killing tabs and logging what happened?",
+  "tabs": [3],
+  "killRates": [1.0],
+  "epochs": 1,
+  "seeds": 1,
+  "slowFraction": 0.34,
+  "slowFactor": 3
+}

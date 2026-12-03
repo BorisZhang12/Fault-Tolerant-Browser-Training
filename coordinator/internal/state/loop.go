@@ -251,7 +251,7 @@ func (c *Coordinator) update(u Update) {
 
 func (c *Coordinator) tick(now time.Time) {
 	c.reapDeadWorkers(now)
-	// TODO(milestone 4): revoke leases past their expiry.
+	c.expireLeases(now)
 	c.assignPending()
 	c.closeRoundIfReady()
 }
@@ -266,6 +266,34 @@ func (c *Coordinator) reapDeadWorkers(now time.Time) {
 	for _, id := range slices.Sorted(maps.Keys(c.Workers)) {
 		if w := c.Workers[id]; now.Sub(w.LastBeat) >= c.Cfg.DeadAfter {
 			c.removeWorker(w, "heartbeat_timeout")
+		}
+	}
+}
+
+// expireLeases revokes every lease that has outlived its expiry (the round
+// deadline plus Cfg.LeaseGrace) and tells its worker to stop. A lease outlives
+// the round it was issued in on purpose, so a straggler's late result still
+// finds it and can be down-weighted instead of thrown away; expiry is the end
+// of that patience, for a tab that heartbeats but never finishes.
+//
+// The worker is marked unserved for the open round: it has no shard and no
+// result to its name, so it is free to be given work again, and a round left
+// with nothing assigned does not sit waiting for a lease nobody holds.
+func (c *Coordinator) expireLeases(now time.Time) {
+	for _, id := range slices.Sorted(maps.Keys(c.Leases)) {
+		lease := c.Leases[id]
+		if now.Before(lease.Expires) {
+			continue
+		}
+		worker := c.Workers[lease.WorkerID]
+		c.revokeLease(lease, "lease_expired")
+		if c.Round != nil {
+			delete(c.Round.Served, lease.WorkerID)
+		}
+		if worker != nil {
+			// The tab finishes the pass it is in and throws the delta away;
+			// the shard it was training belongs to someone else now.
+			c.send(worker, protocol.Revoke{Type: protocol.TypeRevoke, LeaseID: lease.ID})
 		}
 	}
 }

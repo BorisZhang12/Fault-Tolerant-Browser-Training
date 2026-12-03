@@ -6,6 +6,11 @@
 // opens 5 s later. A fraction of the tabs can be slowed to imitate a weak
 // device.
 
+import { fetchStatus, sleep, type Status } from "./coordinator";
+import { openTab, type Tab } from "./tabs";
+
+import type { Browser } from "playwright";
+
 /** How often the kill schedule fires. The design's kill rate is per minute. */
 const KILL_TICK_MS = 10_000;
 /** A killed tab's replacement opens this long after it died. */
@@ -34,4 +39,74 @@ export function slowMsFor(slowFactor: number): number {
 /** How many of a pool's tabs are slowed. */
 export function slowTabCount(tabs: number, slowFraction: number): number {
   return Math.round(tabs * slowFraction);
+}
+
+/**
+ * One slot in the pool. A slot keeps its own speed, so replacing a slowed tab
+ * leaves the slowed fraction of the pool where the experiment set it.
+ */
+interface Slot {
+  slowMs: number;
+  tab: Tab | null;
+  replacing: ReturnType<typeof setTimeout> | null;
+}
+
+/** Kills tabs on the schedule until stop() is called, counting the deaths. */
+function startChaos(browser: Browser, url: string, slots: Slot[], killRate: number, label: () => string) {
+  const chance = killProbability(killRate);
+  let deaths = 0;
+  let stopped = false;
+
+  const timer = setInterval(() => {
+    for (const slot of slots) {
+      if (slot.tab === null || Math.random() >= chance) continue;
+      const dying = slot.tab;
+      slot.tab = null;
+      deaths++;
+      console.log(`  killed ${dying.label}`);
+      void dying.close();
+      slot.replacing = setTimeout(() => {
+        slot.replacing = null;
+        if (stopped) return;
+        void openTab(browser, url, label(), slot.slowMs)
+          .then((tab) => {
+            if (stopped) void tab.close();
+            else slot.tab = tab;
+          })
+          .catch((err: unknown) => console.log(`  replacement tab failed: ${describe(err)}`));
+      }, REPLACE_AFTER_MS);
+    }
+  }, KILL_TICK_MS);
+
+  return {
+    deaths: () => deaths,
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      for (const slot of slots) {
+        if (slot.replacing !== null) clearTimeout(slot.replacing);
+        if (slot.tab !== null) await slot.tab.close();
+        slot.replacing = null;
+        slot.tab = null;
+      }
+    },
+  };
+}
+
+/** Waits until the whole pool has joined, so no tab is killed before it trained. */
+async function waitForPool(url: string, tabs: number, timeoutMs = 60_000): Promise<Status> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const status = await fetchStatus(url);
+    if (status.workers.length >= tabs) return status;
+    if (Date.now() >= deadline) {
+      throw new Error(`only ${status.workers.length} of ${tabs} tabs joined within ${timeoutMs} ms`);
+    }
+    await sleep(500);
+  }
+}
+
+
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }

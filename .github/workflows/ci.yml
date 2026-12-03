@@ -75,3 +75,38 @@ jobs:
       - name: Show the run log
         if: always()
         run: tail -5 runs/ci-multi/metrics.jsonl
+
+  # Guards milestone 4's done line: tabs are killed while they are training and
+  # the run still completes an epoch, which is every shard returned once, so
+  # nothing the dead tabs were holding was lost.
+  chaos-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: coordinator/go.mod }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Download MNIST
+        run: cd coordinator && go run ./cmd/fetch-mnist -dir ../data/mnist
+      # From the repository root, as above, so -data-dir and runs/ resolve.
+      - name: Start the coordinator
+        run: |
+          go -C coordinator build -o bin/coordinator ./cmd/coordinator
+          ./coordinator/bin/coordinator -addr :8080 -run-id ci-chaos &
+          for i in $(seq 30); do curl -sf -o /dev/null http://localhost:8080/status && exit 0; sleep 1; done
+          echo "coordinator did not come up" >&2 && exit 1
+      - name: Train an epoch while tabs die
+        run: cd worker && npm install && npx vitest run src/chaos.e2e.test.ts
+        env:
+          COORDINATOR_URL: http://localhost:8080
+          E2E_WORKERS: 3
+          E2E_EPOCHS: 1
+          E2E_KILLS: 3
+          E2E_KILL_EVERY_MS: 10000
+          E2E_MIN_ACCURACY: 0.85
+      - name: Show the run log
+        if: always()
+        run: |
+          tail -5 runs/ci-chaos/metrics.jsonl
+          grep -c worker_left runs/ci-chaos/events.jsonl || true

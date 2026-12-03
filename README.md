@@ -4,10 +4,11 @@ Open a link, and your browser tab joins a training run on its own GPU through We
 
 Version 1 trains a small multilayer perceptron (784 → 128 → 10) on MNIST across many tabs, coordinated by one Go server, and measures how accuracy holds up as the failure rate rises.
 
-> **Status:** milestone 3 of 8 done. Many tabs now train one model together, coordinated by the Go
-> state loop over WebSockets. What is left is marked with `TODO(milestone N)` in the code: enforcing
-> heartbeat timeouts and lease expiry (4), the chaos harness (5), the experiments (6) and the
-> dashboard (7). Per-milestone results are below.
+> **Status:** milestone 4 of 8 done. Many tabs train one model together, and any of them can now
+> die at any moment: the coordinator hangs up on a tab that stops heartbeating, revokes a lease
+> that outlives its grace period, and requeues both their shards. What is left is marked with
+> `TODO(milestone N)` in the code: the chaos harness (5), the experiments (6) and the dashboard (7).
+> Per-milestone results are below.
 
 ## How it works
 
@@ -28,9 +29,11 @@ from a run that can be reproduced with the command next to it.
 | 1 | The design doc: protocol, failure matrix, timing defaults, and the rejected alternative for every decision | [docs/design.md](docs/design.md) |
 | 2 | One tab trains MNIST: the coordinator loads and shards MNIST and serves it over HTTP; the worker decodes shards, trains 784→128→10 on its GPU and evaluates | **96.73%** test accuracy after 5 epochs, tensor count flat |
 | 3 | Coordinator plus many tabs: the single-goroutine state loop with rounds, leases and weighted aggregation, the WebSocket worker protocol, test-set evaluation in Go, and JSON Lines run logs | 5 workers: **96.17%** after 15 epochs, **93.75%** after 5 ([why](#what-five-workers-cost)) |
+| 4 | Failures enforced, not just described: a tab that stops heartbeating is hung up on after 6 s, and a lease that outlives the round deadline plus its grace is revoked; both put the shard back in the queue | 3 tabs, each killed mid-shard: **90.90%** after one epoch against **90.44%** undisturbed, 3 shards retrained, none lost ([detail](#what-a-tab-death-costs)) |
 
 Milestone 2: `cd worker && COORDINATOR_URL=http://localhost:8080 npx vitest run src/mnist.e2e.test.ts`
 Milestone 3: `cd worker && COORDINATOR_URL=http://localhost:8080 npx vitest run src/multi.e2e.test.ts`
+Milestone 4: `cd worker && COORDINATOR_URL=http://localhost:8080 npx vitest run src/chaos.e2e.test.ts`
 
 Both reproduce on the CPU backend under Node against a live coordinator, so they stand for the
 protocol, the aggregation and the hyperparameters. A real tab reports the `webgpu` backend to the
@@ -63,8 +66,33 @@ Both five-worker runs also exercised the fault-tolerance paths without being ask
 each closed at its deadline on a quorum, and the stragglers' results arrived afterwards, were carried
 into the next round and down-weighted by `s(τ) = 1 / (1 + τ)` rather than thrown away.
 
-Still to come: enforcing heartbeat timeouts and lease expiry (4), the Playwright chaos harness (5),
-experiments E1–E5 with charts (6), the dashboard and demo video (7), and the write-up (8).
+### What a tab death costs
+
+Milestone 4's done line is that closing a tab mid-round does not stop the run. Two runs of three
+tabs over one epoch, one of them with each original tab killed while it was training a shard and a
+replacement opened for it ([`runs/m4-chaos`](runs/m4-chaos),
+[`runs/m4-control`](runs/m4-control)):
+
+| | Undisturbed | 3 tabs killed mid-shard |
+|---|---|---|
+| Test accuracy after one epoch | 90.44% | 90.90% |
+| Rounds in the epoch | 34 | 34 |
+| Shards counted (of 100) | 100, once each | 100, once each |
+| Assignments handed out | 103 | 106 |
+
+A death costs the shard in flight and nothing else. The epoch completed either way, which is the
+measurement that matters: an epoch is every shard returned once, so the three shards the killed
+tabs were holding were requeued and trained by their replacements rather than quietly skipped. The
+three extra assignments are exactly that wasted work, and the accuracy difference is noise at this
+scale, not a cost.
+
+Both deaths here are closed sockets, which the coordinator sees at once. The failure a socket
+cannot report is a tab that answers nothing while holding its connection open; that one is caught
+by the heartbeat timeout and covered by the coordinator's own tests
+(`TestQuietTabIsHungUpOn`), because a correctly working client cannot imitate a frozen one.
+
+Still to come: the Playwright chaos harness (5), experiments E1–E5 with charts (6), the dashboard
+and demo video (7), and the write-up (8).
 
 ## Repository layout
 
@@ -99,9 +127,9 @@ make experiment E=E3
 make plots
 ```
 
-Then open <http://localhost:8080> and the tab starts training. Until the coordinator protocol
-lands (milestone 3) the tab walks every shard itself; `?epochs=`, `?shards=`, `?slow=` (per-step
-delay, in ms) and `?worker=` (a label for the logs) control the run.
+Then open <http://localhost:8080> and the tab joins the run: the coordinator assigns it one shard
+per round, and closing the tab costs that shard and nothing else. `?slow=` (a per-step delay, in
+ms, for imitating a weak device) and `?worker=` (a label for the logs) control the tab.
 
 ## Experiments
 

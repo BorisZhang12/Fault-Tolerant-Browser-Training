@@ -42,8 +42,17 @@ export const REPLACE_AFTER_MS = 5_000;
  * shard and derive its delay from that if E5 needs the factor to be exact.
  */
 const STEP_MS = 30;
-/** A single run's budget. Five epochs of twenty tabs is the slowest case. */
-const RUN_TIMEOUT_MS = 45 * 60_000;
+/**
+ * A single run's budget, and only a guard against a hang: a run that overruns
+ * it no longer takes the rest of the sweep down with it.
+ *
+ * The slowest case is no longer five epochs of twenty tabs, which is 25 rounds.
+ * E2 runs twenty tabs for up to forty epochs and E3 to E5 run ten tabs for
+ * twenty, which is 200 rounds either way, and twenty tabs sharing one GPU can
+ * take well over ten seconds a round. At 45 minutes those runs would be cut off
+ * mid-sweep and the charts would lose whole seeds.
+ */
+const RUN_TIMEOUT_MS = 120 * 60_000;
 
 /** The chance one tab dies in one tick, from a rate given per minute. */
 export function killProbability(ratePerMinute: number): number {

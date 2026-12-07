@@ -70,7 +70,7 @@ test("waitForEpochs returns once the run has done its epochs, reporting each one
   const { url, close } = await fakeStatus(() => ({ epoch: epochs[Math.min(served++, epochs.length - 1)] }));
   try {
     const seen: number[] = [];
-    const final = await waitForEpochs(url, 2, (s) => seen.push(s.epoch), 10_000, 1);
+    const final = await waitForEpochs(url, { epochs: 2 }, (s) => seen.push(s.epoch), 10_000, 1);
     assert.equal(final.epoch, 2);
     assert.deepEqual(seen, [0, 1, 2], "one progress line per completed epoch, not per poll");
   } finally {
@@ -81,7 +81,23 @@ test("waitForEpochs returns once the run has done its epochs, reporting each one
 test("waitForEpochs gives up rather than hanging on a run that stopped progressing", async () => {
   const { url, close } = await fakeStatus(() => ({ epoch: 0 }));
   try {
-    await assert.rejects(() => waitForEpochs(url, 5, () => {}, 50, 1), /reached epoch 0 of 5/);
+    await assert.rejects(() => waitForEpochs(url, { epochs: 5 }, () => {}, 50, 1), /reached epoch 0 of 5/);
+  } finally {
+    await close();
+  }
+});
+
+test("a target accuracy ends the run before its epochs are up", async () => {
+  const accuracies = [0.9, 0.94, 0.96];
+  let served = 0;
+  const { url, close } = await fakeStatus(() => ({
+    epoch: 0,
+    accuracy: accuracies[Math.min(served++, accuracies.length - 1)],
+  }));
+  try {
+    const final = await waitForEpochs(url, { epochs: 20, accuracy: 0.95 }, () => {}, 10_000, 1);
+    assert.equal(final.accuracy, 0.96, "it should stop on the first poll at or above the target");
+    assert.equal(final.epoch, 0, "without the target this run would have gone to epoch 20");
   } finally {
     await close();
   }

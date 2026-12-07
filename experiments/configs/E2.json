@@ -10,6 +10,7 @@
   "killRates": [
     0
   ],
-  "epochs": 5,
-  "seeds": 3
+  "epochs": 40,
+  "seeds": 3,
+  "targetAccuracy": 0.95
 }

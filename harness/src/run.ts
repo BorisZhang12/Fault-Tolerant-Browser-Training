@@ -42,8 +42,17 @@ export const REPLACE_AFTER_MS = 5_000;
  * shard and derive its delay from that if E5 needs the factor to be exact.
  */
 const STEP_MS = 30;
-/** A single run's budget. Five epochs of twenty tabs is the slowest case. */
-const RUN_TIMEOUT_MS = 45 * 60_000;
+/**
+ * A single run's budget, and only a guard against a hang: a run that overruns
+ * it no longer takes the rest of the sweep down with it.
+ *
+ * The slowest case is no longer five epochs of twenty tabs, which is 25 rounds.
+ * E2 runs twenty tabs for up to forty epochs and E3 to E5 run ten tabs for
+ * twenty, which is 200 rounds either way, and twenty tabs sharing one GPU can
+ * take well over ten seconds a round. At 45 minutes those runs would be cut off
+ * mid-sweep and the charts would lose whole seeds.
+ */
+const RUN_TIMEOUT_MS = 120 * 60_000;
 
 /** The chance one tab dies in one tick, from a rate given per minute. */
 export function killProbability(ratePerMinute: number): number {
@@ -135,7 +144,8 @@ export async function executeRun(spec: RunSpec, browser: Browser, opts: Options,
   const slowMs = slowMsFor(spec.slowFactor);
   console.log(
     `\n${spec.runId}: ${spec.tabs} tabs, ${Math.round(100 * spec.killRate)}% killed per minute, ` +
-      `${slowTabs} slowed by ${slowMs} ms per step, ${spec.epochs} epochs` +
+      `${slowTabs} slowed by ${slowMs} ms per step, up to ${spec.epochs} epochs` +
+      (spec.targetAccuracy === undefined ? "" : `, stopping at ${(100 * spec.targetAccuracy).toFixed(0)}%`) +
       (spec.strategy === undefined ? "" : `, ${spec.strategy}`),
   );
 
@@ -160,7 +170,7 @@ export async function executeRun(spec: RunSpec, browser: Browser, opts: Options,
     try {
       final = await waitForEpochs(
         coordinator.url,
-        spec.epochs,
+        { epochs: spec.epochs, accuracy: spec.targetAccuracy },
         (status) => {
           for (const worker of status.workers) backends.add(worker.backend);
           console.log(
@@ -209,14 +219,25 @@ async function main(argv: string[]): Promise<void> {
   console.log(`${cfg.id}: ${cfg.question}\n${runs.length} runs, ${headless ? "headless" : "headed"}`);
 
   const browser = await launchBrowser(headless);
+  // A sweep is hours long and nobody is watching it, so one run that times out
+  // or loses its coordinator must not throw away the runs still queued behind
+  // it. Each failure is named and the sweep carries on; the run folder that
+  // executeRun already wrote says how far the failed one got.
+  const failed: string[] = [];
   try {
     for (const spec of runs) {
-      await executeRun(spec, browser, opts, headless);
+      try {
+        await executeRun(spec, browser, opts, headless);
+      } catch (err) {
+        failed.push(spec.runId);
+        console.log(`  FAILED ${spec.runId}: ${describe(err)}`);
+      }
     }
   } finally {
     await browser.close();
   }
-  console.log(`\n${cfg.id}: ${runs.length} runs done; plot them with: make plots`);
+  console.log(`\n${cfg.id}: ${runs.length - failed.length} of ${runs.length} runs done; plot them with: make plots`);
+  if (failed.length > 0) throw new Error(`${failed.length} runs failed: ${failed.join(", ")}`);
 }
 
 function flag(argv: string[], name: string): string | undefined {

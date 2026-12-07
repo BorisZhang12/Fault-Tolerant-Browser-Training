@@ -11,6 +11,6 @@
     "drop",
     "down-weight"
   ],
-  "epochs": 5,
+  "epochs": 20,
   "seeds": 3
 }

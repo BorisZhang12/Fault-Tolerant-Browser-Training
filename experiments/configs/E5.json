@@ -9,6 +9,6 @@
   ],
   "slowFraction": 0.3,
   "slowFactor": 3,
-  "epochs": 5,
+  "epochs": 20,
   "seeds": 3
 }

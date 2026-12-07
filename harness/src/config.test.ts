@@ -59,6 +59,13 @@ test("strategies and slow tabs show up in the run id", () => {
   assert.equal(runs[0].slowFactor, 3);
 });
 
+test("a target accuracy reaches the runs, and stays absent when the config omits it", () => {
+  // E1's metric is the accuracy after a fixed five epochs, so it must not stop
+  // early; E2's is the wall-clock time to 95%, so it must.
+  assert.equal(expandRuns(base)[0].targetAccuracy, undefined);
+  assert.equal(expandRuns({ ...base, targetAccuracy: 0.95 })[0].targetAccuracy, 0.95);
+});
+
 test("a run id is usable as a folder name", () => {
   for (const run of expandRuns({ ...base, strategies: ["down-weight"], slowFraction: 0.3, slowFactor: 3 })) {
     assert.match(run.runId, /^[A-Za-z0-9._-]+$/, run.runId);
@@ -87,6 +94,8 @@ test("a broken config is refused, with the file and field named", () => {
     [JSON.stringify({ ...base, strategies: ["median"] }), /strategies has "median"/],
     [JSON.stringify({ ...base, slowFraction: 1.5 }), /slowFraction must be between 0 and 1/],
     [JSON.stringify({ ...base, slowFactor: 0.5 }), /slowFactor must be at least 1/],
+    [JSON.stringify({ ...base, targetAccuracy: 0 }), /targetAccuracy must be above 0 and at most 1/],
+    [JSON.stringify({ ...base, targetAccuracy: 1.2 }), /targetAccuracy must be above 0 and at most 1/],
   ];
   for (const [text, message] of cases) {
     assert.throws(() => parseConfig(text, "E.json"), message, text.slice(0, 60));

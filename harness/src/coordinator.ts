@@ -173,13 +173,24 @@ export async function fetchStatus(url: string): Promise<Status> {
   return (await res.json()) as Status;
 }
 
+/** What ends a run: its epochs, or an accuracy it was only waiting to reach. */
+export interface Until {
+  epochs: number;
+  accuracy?: number;
+}
+
 /**
- * Polls /status until the run has finished the epochs it asked for. onEpoch is
- * called once per completed epoch, for the progress line.
+ * Polls /status until the run has finished its epochs, or reached the accuracy
+ * it was waiting for, whichever comes first. onEpoch is called once per
+ * completed epoch, for the progress line.
+ *
+ * The accuracy here only stops the polling early. The time it took to get there
+ * is read back out of metrics.jsonl by experiments/plot.py, which is where every
+ * measurement comes from.
  */
 export async function waitForEpochs(
   url: string,
-  epochs: number,
+  until: Until,
   onEpoch: (status: Status) => void,
   timeoutMs: number,
   pollMs = 500,
@@ -192,9 +203,11 @@ export async function waitForEpochs(
       reported = status.epoch;
       onEpoch(status);
     }
-    if (status.epoch >= epochs) return status;
+    if (until.accuracy !== undefined && status.accuracy >= until.accuracy) return status;
+    if (status.epoch >= until.epochs) return status;
     if (Date.now() >= deadline) {
-      throw new Error(`run reached epoch ${status.epoch} of ${epochs} in ${timeoutMs} ms`);
+      const target = until.accuracy === undefined ? "" : ` and accuracy ${status.accuracy} of ${until.accuracy}`;
+      throw new Error(`run reached epoch ${status.epoch} of ${until.epochs}${target} in ${timeoutMs} ms`);
     }
     await sleep(pollMs);
   }

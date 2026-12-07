@@ -135,7 +135,8 @@ export async function executeRun(spec: RunSpec, browser: Browser, opts: Options,
   const slowMs = slowMsFor(spec.slowFactor);
   console.log(
     `\n${spec.runId}: ${spec.tabs} tabs, ${Math.round(100 * spec.killRate)}% killed per minute, ` +
-      `${slowTabs} slowed by ${slowMs} ms per step, ${spec.epochs} epochs` +
+      `${slowTabs} slowed by ${slowMs} ms per step, up to ${spec.epochs} epochs` +
+      (spec.targetAccuracy === undefined ? "" : `, stopping at ${(100 * spec.targetAccuracy).toFixed(0)}%`) +
       (spec.strategy === undefined ? "" : `, ${spec.strategy}`),
   );
 
@@ -160,7 +161,7 @@ export async function executeRun(spec: RunSpec, browser: Browser, opts: Options,
     try {
       final = await waitForEpochs(
         coordinator.url,
-        spec.epochs,
+        { epochs: spec.epochs, accuracy: spec.targetAccuracy },
         (status) => {
           for (const worker of status.workers) backends.add(worker.backend);
           console.log(

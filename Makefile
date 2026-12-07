@@ -2,11 +2,15 @@
 
 E ?= E3
 
+# python3 everywhere but Windows, which installs it as `python` only:
+#   make plots PYTHON=python
+PYTHON ?= python3
+
 install:
 	cd worker && npm install
 	cd dashboard && npm install
 	cd harness && npm install
-	pip install -r experiments/requirements.txt
+	$(PYTHON) -m pip install -r experiments/requirements.txt
 
 # MNIST IDX files, downloaded once into data/ (git-ignored).
 data:
@@ -34,5 +38,8 @@ test:
 experiment: data worker dashboard coordinator
 	cd harness && npm run experiment -- --config ../experiments/configs/$(E).json
 
+# The selfcheck first: charts drawn from a misread run folder are worse
+# than no charts, and it costs a second.
 plots:
-	python3 experiments/plot.py --runs runs --out docs
+	$(PYTHON) experiments/plot.py --selfcheck
+	$(PYTHON) experiments/plot.py --runs runs --out docs

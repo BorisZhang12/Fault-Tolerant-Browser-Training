@@ -16,6 +16,17 @@ jobs:
         with: { node-version: 22 }
       - run: cd worker && npm install && npm test && npm run build
 
+  # The committed run folders are the fixture: this checks the readings every
+  # chart rests on -- the epoch index, the shutdown filter, the waste count --
+  # without a browser, a GPU or a new run.
+  plots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python experiments/plot.py --selfcheck
+
   harness:
     runs-on: ubuntu-latest
     steps:

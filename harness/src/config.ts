@@ -23,6 +23,14 @@ export interface ExperimentConfig {
   slowFraction?: number;
   /** How many times slower those tabs should be. */
   slowFactor?: number;
+  /**
+   * Stop a run early once the model reaches this accuracy. E2's metric is the
+   * wall-clock time to 95%, and convergence takes about the same number of
+   * rounds whatever the tab count, so 20 tabs would need 36 epochs where one
+   * tab needs 2: a fixed epoch count either cannot reach the target or spends
+   * hours past it. Omitted, a run always does all of its epochs.
+   */
+  targetAccuracy?: number;
 }
 
 /** One run of one configuration: a coordinator, a pool of tabs, a run folder. */
@@ -36,6 +44,7 @@ export interface RunSpec {
   slowFraction: number;
   slowFactor: number;
   epochs: number;
+  targetAccuracy?: number;
   seed: number;
 }
 
@@ -78,6 +87,9 @@ export function parseConfig(text: string, path: string): ExperimentConfig {
   if (!(slowFraction >= 0 && slowFraction <= 1)) throw new Error(`${where("slowFraction")} must be between 0 and 1`);
   const slowFactor = cfg.slowFactor ?? 1;
   if (!(slowFactor >= 1)) throw new Error(`${where("slowFactor")} must be at least 1`);
+  if (cfg.targetAccuracy !== undefined && !(cfg.targetAccuracy > 0 && cfg.targetAccuracy <= 1)) {
+    throw new Error(`${where("targetAccuracy")} must be above 0 and at most 1`);
+  }
 
   return { ...(cfg as ExperimentConfig), tabs, killRates, slowFraction, slowFactor };
 }
@@ -121,6 +133,7 @@ export function expandRuns(cfg: ExperimentConfig): RunSpec[] {
             slowFraction: cfg.slowFraction ?? 0,
             slowFactor: cfg.slowFactor ?? 1,
             epochs: cfg.epochs,
+            targetAccuracy: cfg.targetAccuracy,
             seed,
           });
         }

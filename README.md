@@ -4,11 +4,12 @@ Open a link, and your browser tab joins a training run on its own GPU through We
 
 Version 1 trains a small multilayer perceptron (784 → 128 → 10) on MNIST across many tabs, coordinated by one Go server, and measures how accuracy holds up as the failure rate rises.
 
-> **Status:** milestone 5 of 8 done. Many tabs train one model together, any of them can die at
-> any moment, and the chaos harness now does that unattended: a coordinator per run, Chromium tabs
-> that join and die on a schedule, and a run folder left behind for every point measured. What is
-> left is marked with `TODO(milestone N)` in the code: the experiments (6) and the dashboard (7).
-> Per-milestone results are below.
+> **Status:** milestone 5 of 8 done, milestone 6 in progress. Many tabs train one model together,
+> any of them can die at any moment, and the chaos harness does that unattended: a coordinator per
+> run, Chromium tabs that join and die on a schedule, and a run folder left behind for every point
+> measured. Milestone 6's reader and charts are written and checked against the committed run
+> folders; what they still need is the E1-E5 sweep itself, a few hours of one GPU. The dashboard
+> (7) is marked `TODO(milestone 7)` in the code. Per-milestone results are below.
 
 ## How it works
 
@@ -126,7 +127,7 @@ make data      # download MNIST into data/ (47 MB, once)
 make test      # Go unit tests + worker tests
 make demo      # build everything and start the coordinator on :8080
 make experiment E=E3
-make plots
+make plots                   # on Windows: make plots PYTHON=python
 ```
 
 Then open <http://localhost:8080> and the tab joins the run: the coordinator assigns it one shard
@@ -135,18 +136,49 @@ ms, for imitating a weak device) and `?worker=` (a label for the logs) control t
 
 ## Experiments
 
-| ID | Question | Setup |
-|---|---|---|
-| E1 | What is the baseline? | 1 tab, no failures |
-| E2 | Do more tabs train faster? | 1, 5, 10, 20 tabs |
-| E3 | Does training survive failures? | 10 tabs, kill rate 0–50% per minute |
-| E4 | Drop or down-weight stale updates? | 10 tabs, 30% kill rate, both strategies |
-| E5 | What do slow workers cost? | 10 tabs, 30% slowed 3× |
+| ID | Question | Setup | Epochs | Main metric |
+|---|---|---|---|---|
+| E1 | What is the baseline? | 1 tab, no failures | 5 | Test accuracy after 5 epochs |
+| E2 | Do more tabs train faster? | 1, 5, 10, 20 tabs | up to 40, stops at 95% | Wall-clock time to 95% |
+| E3 | Does training survive failures? | 10 tabs, kill rate 0–50% per minute | 20 | Accuracy per epoch against E1 |
+| E4 | Drop or down-weight stale updates? | 10 tabs, 30% kill rate, both strategies | 20 | Final accuracy; wasted shards |
+| E5 | What do slow workers cost? | 10 tabs, 30% slowed 3× | 20 | Time to 95%; late updates accepted |
 
-Each one runs with `make experiment E=E3`, which expands its config
-([`experiments/configs`](experiments/configs)) into one run per tab count, kill rate, strategy and
-seed, and leaves a folder in `runs/` per run holding `events.jsonl`, `metrics.jsonl` and the
-configuration it ran with. Results and charts will appear here once a run folder backs them.
+Three seeds each, reported as a mean with the range across the seeds. Each experiment runs with
+`make experiment E=E3`, which expands its config ([`experiments/configs`](experiments/configs))
+into one run per tab count, kill rate, strategy and seed, and leaves a folder in `runs/` per run
+holding `events.jsonl`, `metrics.jsonl` and the configuration it ran with. `make plots` turns
+those folders into the charts and into [`docs/results.md`](docs/results.md), and reads nothing
+else: no result goes in this README unless a run folder backs it.
+
+### Why the epoch counts differ
+
+The design doc's five epochs are enough for one tab and for nobody else. The milestone 3 run
+folders put 95% accuracy at about 180 **rounds** whatever the pool size, and a round averages one
+delta per tab, so a pool of N tabs gets only 100/N rounds out of an epoch. One tab crosses 95% in
+under two epochs; five need nine ([`runs/m3-5x15`](runs/m3-5x15) crossed during epoch 10); twenty
+would need about thirty-six. Left at five epochs, three of E2's four points never reach the target
+that E2 exists to measure, and the chart has one real point on it.
+
+So E2 runs up to forty epochs and stops the moment a run reaches 95%, which is its metric and the
+point past which it is only spending GPU time. E3, E4 and E5 run a fixed twenty with no early
+stop, because they compare runs against each other at the same epoch: a run that stopped at the
+target would show a shorter curve and a lower "final" accuracy than one that kept going. E1 keeps
+its five, because the accuracy after five epochs is the baseline it is there to provide.
+
+### What the numbers mean
+
+A run ends with the harness closing every surviving tab, which logs a departure for each. Counting
+those would put deaths and waste in runs that had neither, so deaths and waste count only what
+happened while the pool was still alive, up to the last round that still had workers. On the
+committed milestone 4 folders that reading gives the chaos run its three killed tabs and three
+wasted shards, and its control run none of either, which is what those runs did.
+
+**Wasted shards** are the assignments that cost a tab real work and produced nothing: results the
+coordinator refused when they arrived, because the tab had disconnected, the lease was gone, the
+shard was already done or the sanity check caught it, plus the updates the staleness rule discarded
+inside the aggregation. `python experiments/plot.py --selfcheck` asserts all of this against the
+run folders in the repository, and CI runs it on every push.
 
 ## Limitations
 

@@ -12,14 +12,35 @@ after the run, without the browser or the GPU that produced it.
 """
 import argparse
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")  # no display on a CI runner, and none wanted
+import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator
 
 #: The accuracy E2 times, and the line the other experiments are read against.
 TARGET = 0.95
 
 #: results.md is committed, so it is written with one line ending everywhere.
 NEWLINE = chr(10)
+
+# Chart ink. A kill rate is an ordered magnitude, not an identity, so the four
+# rates share one hue and get darker as the rate rises; the two strategies in E4
+# are identities and take two categorical slots. Both sets were checked with the
+# palette validator rather than by eye: the ramp passes the ordinal checks, and
+# the pair clears CVD and normal-vision separation all-pairs. The validator warns
+# that the orange sits under 3:1 on white, so every bar carries a printed value.
+SURFACE = "#ffffff"
+INK = "#191919"
+INK_SOFT = "#666666"
+GRID = "#e7e7e7"
+AXIS = "#c2c2c2"
+KILL_RAMP = ["#84b9f3", "#338ced", "#1b64be", "#0e3d7e"]
+SERIES = ["#257de0", "#f47230"]
+CRITICAL = "#dc3c3d"
 
 
 class Run:
@@ -249,6 +270,196 @@ def summarise(runs: list[Run], out: Path) -> str:
     return text
 
 
+def frame(ax, title: str, xlabel: str, ylabel: str, subtitle: str = "") -> None:
+    """The chrome every chart shares: recessive grid and axes, text in text ink."""
+    ax.set_title(title + (NEWLINE + subtitle if subtitle else ""), color=INK, fontsize=11,
+                 loc="left", pad=10)
+    ax.set_xlabel(xlabel, color=INK_SOFT, fontsize=9)
+    ax.set_ylabel(ylabel, color=INK_SOFT, fontsize=9)
+    ax.grid(True, color=GRID, lw=0.8, zorder=0)
+    ax.set_axisbelow(True)
+    ax.tick_params(colors=INK_SOFT, labelsize=9)
+    for edge in ("top", "right"):
+        ax.spines[edge].set_visible(False)
+    for edge in ("left", "bottom"):
+        ax.spines[edge].set_color(AXIS)
+
+
+def save(fig, out: Path, name: str) -> Path:
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / name
+    fig.savefig(path, dpi=160, bbox_inches="tight", facecolor=SURFACE)
+    plt.close(fig)
+    return path
+
+
+def run_started_at(run: Run) -> datetime:
+    """The run's clock zero, so an event timestamp becomes an elapsed second."""
+    first = run.rounds[0]
+    return parse_ts(first["ts"]) - timedelta(seconds=first["elapsedSecs"])
+
+
+def chart_accuracy_vs_kill_rate(runs: list[Run], out: Path) -> Path | None:
+    """Chart 1: test accuracy per epoch, one line per kill rate, E1 as baseline."""
+    e3 = [r for r in runs if r.experiment == "E3"]
+    if not e3:
+        return None
+    fig, ax = plt.subplots(figsize=(8, 4.8))
+    groups = group_by(e3, lambda r: r.kill_rate)
+    ends = []
+    for i, (kill, group) in enumerate(groups.items()):
+        series = [dict(r.accuracy_by_epoch) for r in group]
+        # Only epochs every seed reached, so no point on the line is one seed's.
+        epochs = sorted(set.intersection(*[set(s) for s in series]))
+        if not epochs:
+            continue
+        mean = [100 * sum(s[e] for s in series) / len(series) for e in epochs]
+        lo = [100 * min(s[e] for s in series) for e in epochs]
+        hi = [100 * max(s[e] for s in series) for e in epochs]
+        color = KILL_RAMP[i % len(KILL_RAMP)]
+        label = "%d%% killed per minute" % round(100 * kill)
+        ax.plot(epochs, mean, lw=2, color=color, marker="o", ms=4, label=label, zorder=3)
+        ax.fill_between(epochs, lo, hi, color=color, alpha=0.14, lw=0, zorder=2)
+        ends.append((epochs[-1], mean[-1], label))
+
+    # Only the outer two lines are labelled where they end. The rates converge,
+    # so labelling all four stacks them on top of each other; the legend carries
+    # the rest, and the ramp runs light to dark with the rate.
+    for x, y, label in ({ends[0], ends[-1]} if len(ends) > 1 else set(ends)):
+        ax.annotate(" " + label, (x, y), color=INK_SOFT, fontsize=8, va="center",
+                    ha="left", annotation_clip=False)
+
+    e1 = [r for r in runs if r.experiment == "E1"]
+    if e1:
+        base = 100 * sum(r.final_accuracy for r in e1) / len(e1)
+        ax.axhline(base, ls="--", lw=1.2, color=INK, zorder=4,
+                   label="E1 baseline, one tab: %.2f%%" % base)
+    ax.axhline(100 * TARGET, ls=":", lw=1, color=AXIS, zorder=1)
+    ax.legend(frameon=False, fontsize=8, labelcolor=INK_SOFT, loc="lower right")
+    frame(ax, "Training survives tab failures",
+          "epochs completed", "test accuracy (%)",
+          "E3: 10 tabs, mean of 3 seeds, shaded to the seed range")
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))  # epochs are whole
+    if ends:
+        # Room on the right for the two end labels, without ticking out past the
+        # last epoch anyone actually ran.
+        last = max(x for x, _, _ in ends)
+        ax.set_xticks([t for t in ax.get_xticks() if 0 < t <= last])
+        ax.set_xlim(left=0.5, right=last * 1.22)
+    return save(fig, out, "accuracy-vs-kill-rate.png")
+
+
+def chart_time_to_target(runs: list[Run], out: Path) -> Path | None:
+    """Chart 2: wall-clock seconds to 95% accuracy against the tab count."""
+    e2 = [r for r in runs if r.experiment == "E2"]
+    if not e2:
+        return None
+    fig, ax = plt.subplots(figsize=(7.5, 4.4))
+    xs, ys, lo, hi, missing = [], [], [], [], []
+    for tabs, group in group_by(e2, lambda r: r.tabs).items():
+        summary = stat([r.time_to() for r in group])
+        if summary is None:
+            missing.append(tabs)
+            continue
+        mean, low, high, got, total = summary
+        xs.append(tabs)
+        ys.append(mean)
+        lo.append(mean - low)
+        hi.append(high - mean)
+
+    if xs:
+        ax.errorbar(xs, ys, yerr=[lo, hi], color=SERIES[0], lw=2, marker="o", ms=8,
+                    capsize=4, ecolor=AXIS, zorder=3)
+        for x, y, up in zip(xs, ys, hi):
+            ax.annotate("%d s" % round(y), (x, y + up), textcoords="offset points",
+                        xytext=(0, 9), ha="center", color=INK_SOFT, fontsize=9)
+
+    # A pool that never got to 95% is said so, in a band of its own above every
+    # measurement. Drawn at the height of a real point it would read as a time
+    # that was measured; left out it would read as a pool never tried.
+    ceiling = max([y + up for y, up in zip(ys, hi)], default=1.0)
+    ax.set_ylim(0, ceiling * 1.3)
+    for tabs in missing:
+        ax.plot([tabs], [ceiling * 1.16], marker="x", ms=9, color=CRITICAL, zorder=3)
+        ax.annotate("never reached 95%", (tabs, ceiling * 1.16), textcoords="offset points",
+                    xytext=(0, 10), ha="center", color=CRITICAL, fontsize=8)
+    ax.set_xticks(sorted(xs + missing))
+    frame(ax, "What more tabs buy, and what they cost",
+          "tabs in the pool", "seconds to 95% test accuracy",
+          "E2: no failures, mean of 3 seeds, bars to the seed range")
+    return save(fig, out, "time-to-95-vs-tabs.png")
+
+
+def chart_run_with_deaths(runs: list[Run], out: Path) -> Path | None:
+    """Chart 3: one run's accuracy over time, with a tick for every tab death."""
+    candidates = [r for r in runs if r.experiment and r.deaths > 0]
+    if not candidates:
+        return None
+    run = max(candidates, key=lambda r: r.deaths)
+    fig, ax = plt.subplots(figsize=(8, 4.4))
+    xs = [row["elapsedSecs"] for row in run.rounds]
+    ys = [100 * row["accuracy"] for row in run.rounds]
+    ax.plot(xs, ys, lw=2, color=SERIES[0], zorder=3, label="test accuracy")
+
+    start = run_started_at(run)
+    deaths = [(parse_ts(e["ts"]) - start).total_seconds() for e in run.mid_run("worker_left")]
+    floor = min(ys) - 0.06 * (max(ys) - min(ys) or 1)
+    for i, when in enumerate(deaths):
+        ax.vlines(when, floor, floor + 0.035 * (max(ys) - floor), color=CRITICAL, lw=1.6,
+                  zorder=4, label="tab died" if i == 0 else None)
+    ax.set_ylim(floor, max(ys) + 0.06 * (max(ys) - floor))
+    ax.legend(frameon=False, fontsize=8, labelcolor=INK_SOFT, loc="lower right")
+    frame(ax, "Tabs die and the model keeps improving",
+          "seconds since the run started", "test accuracy (%)",
+          "%s: %d tabs, %d died mid-run" % (run.run_id, run.tabs, run.deaths))
+    return save(fig, out, "accuracy-with-deaths.png")
+
+
+def chart_drop_vs_down_weight(runs: list[Run], out: Path) -> Path | None:
+    """Chart 4: the two late-update strategies, final accuracy beside the waste.
+
+    Two panels rather than two y-axes on one: the measures share no scale, and a
+    second axis invites reading a crossing that means nothing.
+    """
+    e4 = [r for r in runs if r.experiment == "E4" and r.strategy]
+    if not e4:
+        return None
+    groups = group_by(e4, lambda r: r.strategy)
+    names = list(groups)
+    fig, axes_pair = plt.subplots(1, 2, figsize=(8.4, 4.2))
+    panels = [
+        ("final test accuracy (%)", lambda r: 100 * r.final_accuracy, "%.2f%%"),
+        ("shards worked and thrown away", lambda r: r.wasted_shards, "%.0f"),
+    ]
+    for ax, (ylabel, read, fmt) in zip(axes_pair, panels):
+        for i, name in enumerate(names):
+            summary = stat([read(r) for r in groups[name]])
+            mean, low, high, got, total = summary
+            # A 2px gap of surface between the bars, per the mark spec.
+            ax.bar(i, mean, width=0.62, color=SERIES[i % len(SERIES)], zorder=3,
+                   edgecolor=SURFACE, linewidth=2,
+                   yerr=[[mean - low], [high - mean]], capsize=4, ecolor=AXIS)
+            ax.annotate(fmt % mean, (i, high), textcoords="offset points", xytext=(0, 9),
+                        ha="center", color=INK_SOFT, fontsize=9)
+        ax.set_xticks(range(len(names)))
+        ax.set_xticklabels(names)
+        frame(ax, "", "", ylabel)
+        ax.grid(axis="x", visible=False)
+    fig.suptitle("Dropping late updates against down-weighting them" + NEWLINE
+                 + "E4: 10 tabs, 30% killed per minute, mean of 3 seeds",
+                 color=INK, fontsize=11, x=0.02, ha="left")
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    return save(fig, out, "drop-vs-down-weight.png")
+
+
+CHARTS = [
+    chart_accuracy_vs_kill_rate,
+    chart_time_to_target,
+    chart_run_with_deaths,
+    chart_drop_vs_down_weight,
+]
+
+
 def selfcheck(runs_dir: Path) -> None:
     """Assert the derivations against numbers the README already publishes.
 
@@ -305,6 +516,13 @@ def main() -> None:
     experiments = sorted({r.experiment for r in runs if r.experiment})
     print("plot: %d run folders in %s, experiments: %s" % (len(runs), args.runs, ", ".join(experiments) or "none"))
     print(summarise(runs, args.out))
+
+    for draw in CHARTS:
+        path = draw(runs, args.out)
+        if path is None:
+            print("plot: %s has no runs to draw from yet" % draw.__name__)
+        else:
+            print("plot: wrote %s" % path)
 
 
 if __name__ == "__main__":

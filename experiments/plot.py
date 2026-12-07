@@ -268,6 +268,15 @@ def selfcheck(runs_dir: Path) -> None:
     assert wide.epoch_to(TARGET) == 10, wide.epoch_to(TARGET)
     assert abs(wide.time_to(TARGET) - 539.0) < 1.0, wide.time_to(TARGET)
 
+    # Two of this run's results arrived a round late and were down-weighted
+    # rather than thrown away, which the README describes. Counting them from
+    # the events has to agree with the metrics, where an accepted update that
+    # no round returned is exactly a late one carried into the next round.
+    for run in (wide, runs["m4-chaos"]):
+        carried = sum(r["accepted"] for r in run.rounds) - sum(r["returned"] for r in run.rounds)
+        assert run.late_accepted == carried, (run.run_id, run.late_accepted, carried)
+    assert wide.late_accepted == 2, wide.late_accepted
+
     # Milestone 4 killed three tabs mid-shard and the README calls the three
     # extra assignments the wasted work; the other three closes are shutdown.
     chaos = runs["m4-chaos"]

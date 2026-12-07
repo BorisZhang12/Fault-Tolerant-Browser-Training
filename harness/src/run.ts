@@ -210,14 +210,25 @@ async function main(argv: string[]): Promise<void> {
   console.log(`${cfg.id}: ${cfg.question}\n${runs.length} runs, ${headless ? "headless" : "headed"}`);
 
   const browser = await launchBrowser(headless);
+  // A sweep is hours long and nobody is watching it, so one run that times out
+  // or loses its coordinator must not throw away the runs still queued behind
+  // it. Each failure is named and the sweep carries on; the run folder that
+  // executeRun already wrote says how far the failed one got.
+  const failed: string[] = [];
   try {
     for (const spec of runs) {
-      await executeRun(spec, browser, opts, headless);
+      try {
+        await executeRun(spec, browser, opts, headless);
+      } catch (err) {
+        failed.push(spec.runId);
+        console.log(`  FAILED ${spec.runId}: ${describe(err)}`);
+      }
     }
   } finally {
     await browser.close();
   }
-  console.log(`\n${cfg.id}: ${runs.length} runs done; plot them with: make plots`);
+  console.log(`\n${cfg.id}: ${runs.length - failed.length} of ${runs.length} runs done; plot them with: make plots`);
+  if (failed.length > 0) throw new Error(`${failed.length} runs failed: ${failed.join(", ")}`);
 }
 
 function flag(argv: string[], name: string): string | undefined {

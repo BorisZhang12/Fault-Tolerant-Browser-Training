@@ -4,12 +4,13 @@ Open a link, and your browser tab joins a training run on its own GPU through We
 
 Version 1 trains a small multilayer perceptron (784 → 128 → 10) on MNIST across many tabs, coordinated by one Go server, and measures how accuracy holds up as the failure rate rises.
 
-> **Status:** milestone 5 of 8 done, milestone 6 in progress. Many tabs train one model together,
+> **Status:** milestone 5 of 8 done, 6 and 7 in progress. Many tabs train one model together,
 > any of them can die at any moment, and the chaos harness does that unattended: a coordinator per
 > run, Chromium tabs that join and die on a schedule, and a run folder left behind for every point
 > measured. Milestone 6's reader and charts are written and checked against the committed run
-> folders; what they still need is the E1-E5 sweep itself, a few hours of one GPU. The dashboard
-> (7) is marked `TODO(milestone 7)` in the code. Per-milestone results are below.
+> folders; what they still need is the E1-E5 sweep itself, a few hours of one GPU. Milestone 7's
+> dashboard is live and watchable now ([how](#watch-a-run)); its done line is the 60-second video,
+> which is not recorded yet. Per-milestone results are below.
 
 ## How it works
 
@@ -40,7 +41,7 @@ Milestone 5: `make experiment E=M5` (90 s, needs a browser with WebGPU; `make in
 
 Both reproduce on the CPU backend under Node against a live coordinator, so they stand for the
 protocol, the aggregation and the hyperparameters. A real tab reports the `webgpu` backend to the
-coordinator, and the dashboard in milestone 7 will show it per worker. The run folders behind the
+coordinator, and the dashboard shows it per worker. The run folders behind the
 numbers above are committed: [`runs/m3-5x15`](runs/m3-5x15) (5 workers, 15 epochs),
 [`runs/m3`](runs/m3) (5 workers, 5 epochs) and [`runs/m3-control`](runs/m3-control) (1 worker).
 
@@ -94,8 +95,7 @@ cannot report is a tab that answers nothing while holding its connection open; t
 by the heartbeat timeout and covered by the coordinator's own tests
 (`TestQuietTabIsHungUpOn`), because a correctly working client cannot imitate a frozen one.
 
-Still to come: experiments E1–E5 with charts (6), the dashboard and demo video (7), and the
-write-up (8).
+Still to come: the E1–E5 sweep behind the charts (6), the demo video (7), and the write-up (8).
 
 ## Repository layout
 
@@ -104,7 +104,7 @@ coordinator/          Go: state loop, leases, aggregation, eval, checkpoints
   cmd/coordinator/    main.go, flags, HTTP endpoints
   cmd/fetch-mnist/    one-off MNIST download into data/
   internal/state/     the state loop: rounds, leases, aggregation, epochs
-  internal/transport/ WebSocket worker protocol, /status
+  internal/transport/ WebSocket worker protocol, /status, the dashboard stream
   internal/protocol/  JSON messages, binary frame encode/decode, lease IDs
   internal/model/     flat weight layout (101,770 params), init, gonum eval
   internal/data/      MNIST loading and sharding
@@ -133,6 +133,22 @@ make plots                   # on Windows: make plots PYTHON=python
 Then open <http://localhost:8080> and the tab joins the run: the coordinator assigns it one shard
 per round, and closing the tab costs that shard and nothing else. `?slow=` (a per-step delay, in
 ms, for imitating a weak device) and `?worker=` (a label for the logs) control the tab.
+
+### Watch a run
+
+The dashboard is one page, served by the coordinator at <http://localhost:8080/dashboard/>: a tile
+per worker, test accuracy against elapsed time with a red tick at each death, and the run's totals
+for shards revoked, updates dropped and late updates kept. It reads a snapshot a second over
+`WS /ws/dashboard` and never sends anything back; there are no controls, by design.
+
+```bash
+make experiment E=demo   # 10 tabs, 30% of them killed per minute
+```
+
+Open the dashboard as soon as the run prints its URL. Tabs die about every ten seconds and
+a replacement opens five seconds later, so the grid keeps turning red while the line keeps rising
+towards the dashed single-tab baseline. The run stops at 95% or 20 epochs, whichever comes first,
+which is about twenty minutes on one GPU; Ctrl-C ends it sooner and keeps the logs.
 
 ## Experiments
 

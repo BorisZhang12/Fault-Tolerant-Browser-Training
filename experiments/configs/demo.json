@@ -1,0 +1,9 @@
+{
+  "id": "demo",
+  "question": "What does a run look like while it is happening?",
+  "tabs": [10],
+  "killRates": [0.3],
+  "epochs": 20,
+  "seeds": 1,
+  "targetAccuracy": 0.95
+}

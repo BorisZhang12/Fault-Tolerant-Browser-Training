@@ -24,6 +24,10 @@ from matplotlib.ticker import MaxNLocator
 #: The accuracy E2 times, and the line the other experiments are read against.
 TARGET = 0.95
 
+#: `make experiment E=demo` leaves a run folder like any other, but it is a
+#: live demonstration rather than a measurement, so it stays out of the table.
+NOT_AN_EXPERIMENT = {"demo"}
+
 #: results.md is committed, so it is written with one line ending everywhere.
 NEWLINE = chr(10)
 
@@ -240,7 +244,8 @@ def summarise(runs: list[Run], out: Path) -> str:
         "Every figure is a mean over the experiment's seeds, with the range across",
         "them in brackets where they differed.",
     ]
-    for name, group in group_by([r for r in runs if r.experiment], lambda r: r.experiment).items():
+    measured = [r for r in runs if r.experiment and r.experiment not in NOT_AN_EXPERIMENT]
+    for name, group in group_by(measured, lambda r: r.experiment).items():
         question = next((r.question for r in group if r.question), "")
         lines += [
             "",

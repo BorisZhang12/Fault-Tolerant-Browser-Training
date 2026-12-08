@@ -390,6 +390,9 @@ func TestResultForUnknownLeaseIsDiscarded(t *testing.T) {
 	if got := f.c.Weights[0]; got != 0 {
 		t.Errorf("got weight %v, want 0: the delta must not be applied", got)
 	}
+	if f.c.Dropped != 1 {
+		t.Errorf("got %d dropped, want 1: the dashboard counts a refused result", f.c.Dropped)
+	}
 }
 
 // The lease decides which shard a result belongs to, so a worker cannot claim
@@ -466,6 +469,9 @@ func TestDisconnectRequeuesTheShard(t *testing.T) {
 	if _, ok := f.c.Leases[a.LeaseID]; ok {
 		t.Error("the lease should be revoked")
 	}
+	if f.c.Revoked != 1 {
+		t.Errorf("got %d revoked, want 1: the dashboard counts the shard taken back", f.c.Revoked)
+	}
 }
 
 // Work from a tab that disappeared is not lost: another worker picks the shard
@@ -535,6 +541,9 @@ func TestSanityCheckRejectsNaNDeltas(t *testing.T) {
 	}
 	if !f.c.isPending(a2.Shard) && f.c.Round.Assigned[a2.Shard] == nil {
 		t.Error("the rejected shard should be retried")
+	}
+	if f.c.Dropped != 1 {
+		t.Errorf("got %d dropped, want 1: the sanity check's reject is waste", f.c.Dropped)
 	}
 }
 
@@ -623,6 +632,10 @@ func TestLateResultIsCarriedIntoTheNextRound(t *testing.T) {
 	if !f.c.Done[aSlow.Shard] {
 		t.Error("the late shard should count towards the epoch once it is used")
 	}
+	if f.c.LateAccepted != 1 || f.c.Dropped != 0 {
+		t.Errorf("got %d late accepted and %d dropped, want 1 and 0",
+			f.c.LateAccepted, f.c.Dropped)
+	}
 }
 
 // Under the drop strategy the same late result is discarded and its shard
@@ -652,6 +665,10 @@ func TestLateResultIsDroppedUnderTheDropStrategy(t *testing.T) {
 	}
 	if !f.c.isPending(aSlow.Shard) && f.c.Round.Assigned[aSlow.Shard] == nil {
 		t.Error("a dropped shard should be retried")
+	}
+	if f.c.LateAccepted != 0 || f.c.Dropped != 1 {
+		t.Errorf("got %d late accepted and %d dropped, want 0 and 1",
+			f.c.LateAccepted, f.c.Dropped)
 	}
 }
 

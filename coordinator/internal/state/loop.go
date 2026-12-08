@@ -180,6 +180,7 @@ func (c *Coordinator) revokeLease(l *Lease, reason string) {
 	if !c.Done[l.Shard] && !c.isPending(l.Shard) {
 		c.Pending = append(c.Pending, l.Shard)
 	}
+	c.Revoked++
 	c.event(runlog.Event{
 		Kind: runlog.KindResultRejected, WorkerID: l.WorkerID, LeaseID: l.ID,
 		Shard: runlog.Int(l.Shard), Reason: reason,
@@ -203,6 +204,7 @@ func (c *Coordinator) update(u Update) {
 		// The lease was revoked, or the shard already returned and the lease
 		// was cleared: either way this result is a duplicate of work the
 		// coordinator has moved past.
+		c.Dropped++
 		c.event(runlog.Event{
 			Kind: runlog.KindResultRejected, WorkerID: u.WorkerID, LeaseID: u.LeaseID,
 			Shard: runlog.Int(u.Shard), Reason: "unknown_lease",
@@ -388,6 +390,7 @@ func (c *Coordinator) closeRound() {
 	}
 	for _, u := range c.LateBuf {
 		if seen[u.Shard] || c.Done[u.Shard] {
+			c.Dropped++
 			c.event(runlog.Event{
 				Kind: runlog.KindResultRejected, WorkerID: u.WorkerID, LeaseID: u.LeaseID,
 				Shard: runlog.Int(u.Shard), Reason: "duplicate_shard",
@@ -400,6 +403,7 @@ func (c *Coordinator) closeRound() {
 	c.LateBuf = nil
 
 	kept, rejected := SanityFilter(updates, c.Cfg.NormLimit)
+	c.Dropped += len(rejected)
 	for _, u := range rejected {
 		c.event(runlog.Event{
 			Kind: runlog.KindResultRejected, WorkerID: u.WorkerID, LeaseID: u.LeaseID,
@@ -407,6 +411,16 @@ func (c *Coordinator) closeRound() {
 		})
 	}
 	used := Aggregate(c.Weights, c.Version, kept, c.Cfg)
+	// The rest of `kept` was discarded by the staleness rule, which logs no
+	// event of its own, so the counter is the only place that waste shows up.
+	c.Dropped += len(updates) - len(used) - len(rejected)
+	// A used update whose shard this round never returned came out of LateBuf:
+	// a result that missed its own round's close and still reached the model.
+	for _, u := range used {
+		if _, thisRound := r.Returned[u.Shard]; !thisRound {
+			c.LateAccepted++
+		}
+	}
 
 	// Only shards that actually reached the model count towards the epoch;
 	// everything else goes back to the pending queue.
@@ -557,6 +571,7 @@ func (c *Coordinator) snapshot(reply chan Snapshot) {
 		Accuracy: c.Accuracy, Loss: c.Loss,
 		NumShards: c.Cfg.NumShards, DoneShards: len(c.Done),
 		Pending: len(c.Pending), LateBuffer: len(c.LateBuf), OpenLeases: len(c.Leases),
+		Revoked: c.Revoked, Dropped: c.Dropped, LateAccepted: c.LateAccepted,
 		Workers: make([]WorkerStatus, 0, len(c.Workers)),
 	}
 	if c.Round != nil {

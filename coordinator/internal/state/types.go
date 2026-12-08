@@ -65,6 +65,13 @@ type Coordinator struct {
 	Accuracy float64
 	Loss     float64
 
+	// Run totals for the dashboard's counters. Revoked and Dropped partition
+	// every result the coordinator refused, so their sum is the wasted work
+	// experiments/plot.py reads back out of the run folder.
+	Revoked      int // shards taken back from a lease that died or expired
+	Dropped      int // results refused on arrival or discarded as too stale
+	LateAccepted int // results that arrived a round late and still counted
+
 	evaluate   func(weights []float32) (model.EvalResult, error)
 	logger     *runlog.Logger
 	now        Clock
@@ -109,6 +116,10 @@ type Snapshot struct {
 	Returned   int `json:"returned"` // results in this round so far
 	LateBuffer int `json:"lateBuffer"`
 	OpenLeases int `json:"openLeases"`
+
+	Revoked      int `json:"revoked"`
+	Dropped      int `json:"dropped"`
+	LateAccepted int `json:"lateAccepted"`
 
 	Workers []WorkerStatus `json:"workers"`
 }

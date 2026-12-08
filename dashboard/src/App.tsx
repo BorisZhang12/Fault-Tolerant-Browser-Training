@@ -161,7 +161,7 @@ function Chart({ view }: { view: View }) {
           label={{ value: `1 tab alone: ${SINGLE_TAB_ACCURACY}%`, position: "insideTopRight", fill: INK_SOFT, fontSize: 11 }}
         />
         {view.deaths.map((at, i) => (
-          <ReferenceLine key={i} segment={[{ x: at, y: 0 }, { x: at, y: 7 }]} stroke={CRITICAL} strokeWidth={2} />
+          <ReferenceLine key={i} segment={[{ x: at, y: 0 }, { x: at, y: 10 }]} stroke={CRITICAL} strokeWidth={3} />
         ))}
         <Line
           type="monotone"

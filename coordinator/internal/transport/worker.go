@@ -311,6 +311,53 @@ func (s *Server) StatusHandler() http.HandlerFunc {
 	}
 }
 
+// dashboardTick is how often an open dashboard gets a fresh snapshot. The
+// design asks for about once a second, which is also what decides how soon a
+// tile can turn red after its tab dies.
+const dashboardTick = time.Second
+
+// DashboardHandler serves WS /ws/dashboard: the same snapshot /status returns,
+// pushed once a second for as long as the page is open. It is read-only, and
+// several dashboards may watch one run.
+func (s *Server) DashboardHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, s.AcceptOptions)
+		if err != nil {
+			log.Printf("transport: dashboard upgrade failed: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+		// The dashboard never sends anything, so reading is only how a closed
+		// tab ends this loop, instead of it waiting out the next write.
+		ctx := conn.CloseRead(r.Context())
+
+		tick := time.NewTicker(dashboardTick)
+		defer tick.Stop()
+		for {
+			snap, ok := s.Snapshot(ctx, 5*time.Second)
+			if !ok {
+				return // the loop is gone, or the page is
+			}
+			buf, err := json.Marshal(snap)
+			if err != nil {
+				log.Printf("transport: cannot marshal a snapshot: %v", err)
+				return
+			}
+			if err := conn.Write(ctx, websocket.MessageText, buf); err != nil {
+				if !isClosed(err) {
+					log.Printf("transport: dashboard write: %v", err)
+				}
+				return
+			}
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+}
+
 func newWorkerID() (string, error) {
 	var buf [8]byte
 	if _, err := rand.Read(buf[:]); err != nil {

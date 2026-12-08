@@ -55,6 +55,7 @@ func newHarnessWith(t *testing.T, cfg state.Config) *harness {
 	mux := http.NewServeMux()
 	mux.Handle("/ws/worker", server.WorkerHandler())
 	mux.Handle("/status", server.StatusHandler())
+	mux.Handle("/ws/dashboard", server.DashboardHandler())
 	h := &harness{t: t, srv: httptest.NewServer(mux), server: server, coord: coord, cancel: cancel}
 	t.Cleanup(func() {
 		h.srv.Close()
@@ -184,6 +185,39 @@ func (h *harness) status() state.Snapshot {
 		h.t.Fatal(err)
 	}
 	return snap
+}
+
+// The page is fed by this stream and nothing else, so it has to keep arriving
+// on its own: one snapshot per tick, with the state a tile and a counter read.
+func TestDashboardStreamsSnapshots(t *testing.T) {
+	h := newHarness(t, 4)
+	tb := h.dial()
+	tb.hello("tab-1")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(h.srv.URL, "http")+"/ws/dashboard", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+
+	for i := range 2 {
+		_, buf, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("snapshot %d: %v", i, err)
+		}
+		var snap state.Snapshot
+		if err := json.Unmarshal(buf, &snap); err != nil {
+			t.Fatalf("snapshot %d: %v", i, err)
+		}
+		if snap.NumShards != 4 {
+			t.Errorf("snapshot %d: got %d shards, want 4", i, snap.NumShards)
+		}
+		if len(snap.Workers) != 1 || snap.Workers[0].Label != "tab-1" {
+			t.Errorf("snapshot %d: got workers %+v, want the one tab", i, snap.Workers)
+		}
+	}
 }
 
 func TestHandshakeAndAssignment(t *testing.T) {

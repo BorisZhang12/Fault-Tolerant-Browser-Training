@@ -151,6 +151,9 @@ export async function executeRun(spec: RunSpec, browser: Browser, opts: Options,
 
   const started = Date.now();
   const coordinator = await startCoordinator(spec, opts);
+  // The coordinator's own stdout is not forwarded, so this is the only place a
+  // run says where to watch it.
+  console.log(`  watch it at ${coordinator.url}/dashboard/`);
   const backends = new Set<string>();
   let deaths = 0;
   let final: Status | null = null;

@@ -16,6 +16,16 @@ jobs:
         with: { node-version: 22 }
       - run: cd worker && npm install && npm test && npm run build
 
+  # The page has no test runner of its own, so tsc and a production build are
+  # the whole check: they catch a bad snapshot field or a broken chart import.
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd dashboard && npm ci && npm run build
+
   # The committed run folders are the fixture: this checks the readings every
   # chart rests on -- the epoch index, the shutdown filter, the waste count --
   # without a browser, a GPU or a new run.

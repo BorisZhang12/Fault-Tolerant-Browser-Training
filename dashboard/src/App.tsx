@@ -69,11 +69,16 @@ function Heading({ children }: { children: string }) {
   return <h2 style={{ fontSize: 13, fontWeight: 600, color: INK_SOFT, margin: "0 0 10px" }}>{children}</h2>;
 }
 
-/** Round, version, live workers, and the three totals of wasted and rescued work. */
+/**
+ * The run's accuracy first, because that is the number the video ends on,
+ * against the baseline on the chart; then round, version, live workers, and the
+ * three totals of wasted and rescued work.
+ */
 function Counters({ view }: { view: View }) {
   const snap = view.snap!;
   const live = view.tiles.filter((t) => t.diedAt === null).length;
-  const stats: Array<[string, number]> = [
+  const stats: Array<[string, string | number]> = [
+    ["test accuracy", `${(100 * snap.accuracy).toFixed(2)}%`],
     ["round", snap.round],
     ["version", snap.version],
     ["live workers", live],
@@ -121,6 +126,8 @@ function Grid({ tiles }: { tiles: Tile[] }) {
             <div style={{ color: INK_SOFT }}>
               {worker.backend} {worker.shard === undefined ? "" : `· shard ${worker.shard}`}
             </div>
+            {/* A tensor count that keeps climbing is the leak the design wants visible. */}
+            <div style={{ color: INK_SOFT }}>{worker.numTensors} tensors</div>
           </div>
         );
       })}

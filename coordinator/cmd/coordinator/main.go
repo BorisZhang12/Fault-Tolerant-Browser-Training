@@ -29,6 +29,7 @@ func main() {
 	cfg := state.DefaultConfig()
 	addr := flag.String("addr", ":8080", "listen address")
 	workerDir := flag.String("worker-dir", "worker/dist", "built worker page to serve")
+	dashboardDir := flag.String("dashboard-dir", "dashboard/dist", "built dashboard page to serve")
 	dataDir := flag.String("data-dir", "data/mnist", "directory holding the MNIST IDX files")
 	runsDir := flag.String("runs-dir", "runs", "directory for run logs")
 	runID := flag.String("run-id", "dev", "run ID; logs go to <runs-dir>/<run-id>/")
@@ -82,11 +83,13 @@ func main() {
 
 	server := transport.NewServer(events, cfg)
 	mux := http.NewServeMux()
-	// TODO(milestone 7): GET /dashboard and WS /ws/dashboard, fed by the same
-	// snapshots /status returns.
 	mux.Handle("/ws/worker", server.WorkerHandler())
+	mux.Handle("/ws/dashboard", server.DashboardHandler())
 	mux.Handle("/status", server.StatusHandler())
 	mux.Handle("/shards/", shardHandler(mnist))
+	// Vite builds the dashboard with base /dashboard/, so it is served from the
+	// coordinator's own origin and its stream needs no proxy and no CORS.
+	mux.Handle("/dashboard/", http.StripPrefix("/dashboard/", http.FileServer(http.Dir(*dashboardDir))))
 	mux.Handle("/", http.FileServer(http.Dir(*workerDir)))
 
 	srv := &http.Server{
@@ -95,7 +98,7 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
-		log.Printf("listening on %s", *addr)
+		log.Printf("listening on %s; dashboard at %s/dashboard/", *addr, publicURL(*addr))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("http server stopped: %v", err)
 			stop()
@@ -110,6 +113,15 @@ func main() {
 		log.Printf("shutdown: %v", err)
 	}
 	<-loopDone
+}
+
+// publicURL turns a listen address into one that can be pasted into a browser,
+// so starting a demo tells you where to watch it.
+func publicURL(addr string) string {
+	if strings.HasPrefix(addr, ":") {
+		return "http://localhost" + addr
+	}
+	return "http://" + addr
 }
 
 // shardHandler serves GET /shards/{id} for a training shard, and GET
